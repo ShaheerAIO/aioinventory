@@ -35,7 +35,7 @@
 
     const q = (document.getElementById('prod-search')?.value || '').trim().toLowerCase();
     const canEdit = Auth.canEdit();
-    const addBtn = document.getElementById('btn-add-product');
+    const addBtn = document.getElementById('btn-new-product');
     if (addBtn) addBtn.style.display = canEdit ? '' : 'none';
 
     const rows = allProducts.map(p => ({
@@ -116,7 +116,7 @@
   if (prodView) new MutationObserver(() => { if (prodView.style.display === 'none') closeProductForm(); })
     .observe(prodView, { attributes: true, attributeFilter: ['style', 'class'] });
   document.getElementById('prod-search')?.addEventListener('input', renderProductList);
-  document.getElementById('btn-add-product')?.addEventListener('click', () => openProductForm(null));
+  document.getElementById('btn-new-product')?.addEventListener('click', () => openProductForm(null));
 
   Object.assign(UI, { renderProductList, openProductForm, closeProductForm });
 })();
