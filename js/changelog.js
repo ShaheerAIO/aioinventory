@@ -4,6 +4,14 @@
  */
 var CHANGELOG = [
   {
+    version: 'v157',
+    date: '2026-12-11',
+    title: 'Stock Holding: Pending Deploy Filter',
+    changes: [
+      { type: 'improved', text: 'The Stock Holding status filter can now split in-stock units: \u201cIn stock \u2014 not pending deploy\u201d shows only what\u2019s free to use, and \u201cPending deploy\u201d shows only units staged for a deployment' },
+    ],
+  },
+  {
     version: 'v156',
     date: '2026-11-19',
     title: 'Forecast Graph Product Picker',

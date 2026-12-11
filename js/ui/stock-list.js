@@ -110,6 +110,7 @@
     const catF    = document.getElementById('inv-cat-filter').value;
     const locF    = document.getElementById('inv-loc-filter').value;
     const statusF = document.getElementById('inv-status-filter').value;
+    const pending = Inventory.getPendingDeploymentSerials();
     return Inventory.getAllSerialRows().filter(r => {
       const ms = !search || r.serial.toLowerCase().includes(search) || r.product.toLowerCase().includes(search) || r.location.toLowerCase().includes(search);
       const mc = !catF   || r.category === catF;
@@ -120,6 +121,10 @@
       if (statusF) {
         if (statusF === 'working') {
           mst = r.status === 'in-stock' && !r.condition;
+        } else if (statusF === 'in-stock-free') {
+          mst = r.status === 'in-stock' && !pending.has(r.serial.toUpperCase());
+        } else if (statusF === 'pending-deploy') {
+          mst = r.status === 'in-stock' && pending.has(r.serial.toUpperCase());
         } else if (statusF === 'cond-used') {
           mst = r.used === true;
         } else if (statusF.startsWith('cond-')) {
