@@ -60,6 +60,8 @@ const Forecast = (() => {
       if (hasHw) hwDeals++;
     });
     const unmapped = Object.values(hsItems).filter(h => !map[h.key]);
+    // Bundles mapped before but not sold this quarter stay listed, so they can still be edited
+    Object.entries(map).forEach(([key, m]) => { hsItems[key] ||= { key, name: m.name || key, qty: 0, deals: 0 }; });
     const pct = Number(s.conversionPct) || 0;
     const B = Math.round(data.pool.length * pct / 100);
     const products = [...new Set([...Object.keys(A), ...Object.keys(perDeal), ...Object.keys(z), ...Object.keys(used)])].sort();
@@ -494,7 +496,7 @@ const Forecast = (() => {
     if (!h) return;
     const sync = () => {
       el.querySelectorAll('.fc-part-qty').forEach(i => { _draft.parts[i.dataset.i][1] = Number(i.value) || 0; });
-      el.querySelectorAll('.fc-part-prod').forEach(i => { _draft.parts[i.dataset.i][0] = i.value; });
+      el.querySelectorAll('select.fc-part-prod').forEach(i => { _draft.parts[i.dataset.i][0] = i.value; });
     };
     el.querySelector('#fc-ignore').addEventListener('change', e => { sync(); _draft.ignore = e.target.checked; draw(); });
     el.querySelector('#fc-part-add').addEventListener('click', () => { sync(); _draft.parts.push(['', 1]); draw(); });
