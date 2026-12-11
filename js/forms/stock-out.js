@@ -226,11 +226,20 @@
   }
 
   function clearStockOut() {
+    outFail(null);
     ['out-customer','out-by','out-ref'].forEach(id => { const e=document.getElementById(id); if(e) e.value=''; });
     HubspotPicker.renderDocs(document.getElementById('out-hubspot-docs'), '');
     outRows = [newOutRow()];
     renderOutRows();
     Forms.autoFillUser();
+  }
+
+  // Errors stay next to the Stage / Dispatch button until the next try: the 5-second
+  // toast alone was easy to miss, and then the click looked like it did nothing.
+  function outFail(msg) {
+    const el = document.getElementById('out-error');
+    if (el) { el.textContent = msg || ''; el.classList.toggle('show', !!msg); }
+    if (msg) UI.showAlert(msg, 'error');
   }
 
   function submitStockOut() {
@@ -239,8 +248,9 @@
     const ref      = document.getElementById('out-ref').value.trim();
     const mode     = document.querySelector('input[name="out-mode"]:checked')?.value || 'stage';
     const isStage  = mode === 'stage';
+    outFail(null);
 
-    if (!customer) { UI.showAlert('Customer / account is required.', 'error'); return; }
+    if (!customer) return outFail('Customer / account is required.');
 
     const map = Inventory.getInventoryMap();
 
@@ -249,8 +259,8 @@
       const qtyEl = document.getElementById(`${row.id}-out-qty`);
       if (qtyEl) row.qty = parseInt(qtyEl.value) || '';
 
-      if (!row.product)  { UI.showAlert('Select a product for each row.', 'error'); return; }
-      if (!row.location) { UI.showAlert(`Select a location for "${row.product}".`, 'error'); return; }
+      if (!row.product)  return outFail('Select a product for each row.');
+      if (!row.location) return outFail(`Select a location for "${row.product}".`);
 
       // Determine if this row is no-serial (all NS- stock)
       const inStock = [...(map[row.product + '||' + row.location]?.inStock || [])];
@@ -260,20 +270,19 @@
         // Always re-read qty directly from DOM at submit time — never trust row.qty alone
         const freshQty = qtyEl ? (parseInt(qtyEl.value) || 0) : 0;
         row.qty = freshQty;
-        if (!row.qty || row.qty < 1) { UI.showAlert(`Enter a quantity for "${row.product}".`, 'error'); return; }
-        if (row.qty > inStock.length) { UI.showAlert(`Only ${inStock.length} unit${inStock.length!==1?'s':''} of "${row.product}" available.`, 'error'); return; }
+        if (!row.qty || row.qty < 1) return outFail(`Enter a quantity for "${row.product}".`);
+        if (row.qty > inStock.length) return outFail(`Only ${inStock.length} unit${inStock.length!==1?'s':''} of "${row.product}" available.`);
         // Exclude serials already staged for pending deployment
         const _pendingSet = new Set(
           DB.getPendingDeployments().flatMap(p => (p.serials||[]).map(s => s.toUpperCase()))
         );
         const _available = inStock.filter(s => !_pendingSet.has(s.toUpperCase()));
         if (_available.length < row.qty) {
-          UI.showAlert(`Only ${_available.length} unstaged unit${_available.length!==1?'s':''} of "${row.product}" available (${inStock.length - _available.length} already staged).`, 'error');
-          return;
+          return outFail(`Only ${_available.length} unstaged unit${_available.length!==1?'s':''} of "${row.product}" available (${inStock.length - _available.length} already staged).`);
         }
         row.serials = _available.slice(0, row.qty); // row.qty is now guaranteed to be a valid positive integer
       } else {
-        if (row.serials.length === 0) { UI.showAlert(`Add at least one serial for "${row.product}".`, 'error'); return; }
+        if (row.serials.length === 0) return outFail(`Add at least one serial for "${row.product}".`);
       }
     }
 
@@ -281,7 +290,9 @@
       let totalUnits = 0;
       const outSerials = outRows.flatMap(r => r.serials);  // clearStockOut() empties outRows
       if (isStage) {
-        // Stage for deployment — stays in Stock Holding, tagged to customer
+        // Stage for deployment — stays in Stock Holding, tagged to customer.
+        // Check every row first so one bad serial can't leave the rest half-staged.
+        Inventory.checkStageable(outSerials);
         outRows.forEach(row => {
           Inventory.stagePendingDeployment({ customer, by, ref, serials: row.serials });
           totalUnits += row.serials.length;
@@ -307,7 +318,7 @@
         `${totalUnits} unit${totalUnits!==1?'s':''} ${isStage ? 'staged for deployment to' : 'dispatched to'} "${customer}" — saved.`);
       // Offer to register the hardware in the AIO dashboard while it's fresh
       DeviceMap.nudge(customer, outSerials);
-    } catch(err) { UI.showAlert(err.message, 'error'); }
+    } catch(err) { outFail(err.message); }
   }
 
   // Wire mode toggle to update labels and button text

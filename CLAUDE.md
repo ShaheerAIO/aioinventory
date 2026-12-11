@@ -56,7 +56,7 @@ without Firebase.
 - `js/ui/*.js` — DOM rendering (`UI`), one file per view/modal; `core.js` loads first.
 - `js/forms/*.js` — the data-entry forms (Stock In, In Transit, Orders, Stock Out, Products, Suppliers) as `Forms`; `shared.js` loads first and holds the product-row/serial-row builders. Each form owns its row state, its button bindings, and a `Forms.show…()` that `app.js` calls on navigation.
 - `js/audit.js` — physical stock-count workflow (`Audit`).
-- `js/changelog.js` — `CHANGELOG` array powering the "What's New" view; currently at `v156`.
+- `js/changelog.js` — `CHANGELOG` array powering the "What's New" view; currently at `v157`.
 - `functions/index.js` — Cloud Function entry points (`hubspotNightlySync`, `hubspotSyncManual`, `metrics`).
 - `functions/inventoryStats.js` — shared server-side inventory aggregation (see above).
 - `functions/hubspotSync.js` — HubSpot company rollup logic.
@@ -103,6 +103,7 @@ node test/views.test.js           # every view has its section, every app.js id 
 node test/forecast.test.js        # hardware forecast: HubSpot filters + the formula
 node test/po-import.test.js       # PO import: request per file type, cleaning Claude's answer
 node test/rfq.test.js             # RFQ: forecast lines, numbering, first draft, who may approve/issue
+node test/pending-deployments.test.js  # staging: unique ids, all-or-nothing check, no second OUT on re-confirm
 ```
 
 It loads `js/inventory.js` as text and evaluates it with a fake `DB` injected (the module is a

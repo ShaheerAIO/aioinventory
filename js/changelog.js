@@ -4,6 +4,17 @@
  */
 var CHANGELOG = [
   {
+    version: 'v157',
+    date: '2026-12-11',
+    title: 'Staging and Confirming Deployments Fixes',
+    changes: [
+      { type: 'fixed', text: 'A confirmed staged deployment could come back on a slow connection and get confirmed a second time, recording the units as deployed twice. Confirming now saves only that one record, and a unit that is already deployed is never deployed again' },
+      { type: 'fixed', text: 'Stage all checks every row before staging anything, so one bad serial no longer leaves the other rows half-staged' },
+      { type: 'improved', text: 'If Stage all or Dispatch all can\u2019t go ahead, the reason now stays on screen under the button instead of disappearing after 5 seconds' },
+      { type: 'fixed', text: 'Rows staged in the same instant could share an id, so confirming or cancelling one also removed the other' },
+    ],
+  },
+  {
     version: 'v156',
     date: '2026-11-19',
     title: 'Forecast Graph Product Picker',

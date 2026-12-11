@@ -92,8 +92,8 @@ const DB = (() => {
   // Fields written by the generic _save(). `movements` and `pendingDeployments`
   // are deliberately EXCLUDED: they have their own append-safe write paths
   // (arrayUnion) so that concurrent users can never overwrite each other's
-  // additions. Ops that legitimately rewrite those arrays (delete/rename serial,
-  // confirm/unstage pending) pass them explicitly via _persist().
+  // additions. Ops that legitimately rewrite movements (delete/rename serial) pass
+  // it explicitly via _persist(); confirm/unstage pending use _swapPending().
   const SAVE_FIELDS = ['thresholds','shipments','transfers','serialCosts','serialConditions','purchaseOrders','serialPOs','serialEvents','customSuppliers','customLocations','orders','suppliers','productRecords','auditRecords','pendingUsers','pausedAudits','hubspotCompanyMap','hubspotIgnored','deviceLocationMap','forecastSettings'];
 
   // A write that HANGS (no network / blocked webchannel) never rejects — the
@@ -876,7 +876,29 @@ const DB = (() => {
   // ── Pending Deployments ──────────────────────────────────────────────
   function addPendingDeployment(pd)   { if(!_data.pendingDeployments) _data.pendingDeployments=[]; _data.pendingDeployments.push(pd); _appendArray('pendingDeployments', [pd]); }
   function getPendingDeployments()    { return _data.pendingDeployments || []; }
-  function removePendingDeployment(id){ _data.pendingDeployments = (_data.pendingDeployments||[]).filter(p => p.id !== id); _persist([...SAVE_FIELDS, 'pendingDeployments']); }
+  function removePendingDeployment(id){
+    const gone = (_data.pendingDeployments||[]).filter(p => p.id === id);
+    _data.pendingDeployments = (_data.pendingDeployments||[]).filter(p => p.id !== id);
+    _swapPending(gone, []);
+  }
+  // Confirm / cancel / partial confirm change only the records they touch:
+  // arrayRemove the old copy, arrayUnion the new one. Rewriting the whole array
+  // from _data put confirmed records back whenever a snapshot landed between the
+  // local edit and the write, and people then confirmed them a second time.
+  async function _swapPending(oldRecs, newRecs) {
+    if (!oldRecs.length && !newRecs.length) return;
+    if (!_db) { _noDbFail(); return; }
+    try {
+      const { doc, writeBatch, arrayRemove, arrayUnion } = await import(FS_URL);
+      const ref = doc(_db, 'inventory', 'main');
+      await _guardedWrite(() => {
+        const b = writeBatch(_db);
+        if (oldRecs.length) b.update(ref, { pendingDeployments: arrayRemove(...oldRecs) });
+        if (newRecs.length) b.update(ref, { pendingDeployments: arrayUnion(...newRecs) });
+        return b.commit();
+      });
+    } catch(e) { _writeFail(e); }
+  }
   // RFQ requests (js/rfq.js). Like pendingDeployments, kept out of SAVE_FIELDS: new
   // requests are appended with arrayUnion so two people submitting at once both land.
   function addRfq(r)            { if(!_data.rfqs) _data.rfqs=[]; _data.rfqs.push(r); _appendArray('rfqs', [r]); }
@@ -887,7 +909,11 @@ const DB = (() => {
   }
   function updatePendingDeployment(id, changes) {
     const idx = (_data.pendingDeployments||[]).findIndex(p => p.id === id);
-    if (idx > -1) { _data.pendingDeployments[idx] = { ..._data.pendingDeployments[idx], ...changes }; _persist([...SAVE_FIELDS, 'pendingDeployments']); }
+    if (idx > -1) {
+      const before = _data.pendingDeployments[idx];
+      _data.pendingDeployments[idx] = { ...before, ...changes };
+      _swapPending([before], [_data.pendingDeployments[idx]]);
+    }
   }
 
 
