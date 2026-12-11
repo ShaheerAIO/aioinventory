@@ -1,0 +1,11 @@
+# Only what the Dockerfile copies — keeps local.env, appreg.local, .git etc. out of the build
+*
+!index.html
+!js/**
+!css/**
+!assets/**
+!functions/*.js
+!functions/package.json
+!functions/package-lock.json
+!server/**
+server/node_modules

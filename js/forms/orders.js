@@ -703,12 +703,11 @@
         products: Inventory.PRODUCTS.map(p => p.name).filter(n => n !== 'Other'),
         suppliers: Inventory.getSuppliers(),
       };
-      const { getAuth } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-      const user = getAuth().currentUser;
-      if (!user) throw new Error('Not signed in');
+      const token = await Auth.getIdToken();
+      if (!token) throw new Error('Not signed in');
       const res = await fetch(PO_IMPORT_ENDPOINT, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${await user.getIdToken()}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }).catch(() => { throw new Error('the poImport Cloud Function did not respond — check it is deployed'); });
       const r = await res.json().catch(() => ({}));

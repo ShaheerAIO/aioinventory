@@ -115,10 +115,9 @@ const Forecast = (() => {
   const settings = () => DB.getForecastSettings();
 
   async function api(params) {
-    const { getAuth } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-    const user = getAuth().currentUser;
-    if (!user) throw new Error('Not signed in');
-    const res = await fetch(`${ENDPOINT}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${await user.getIdToken()}` } })
+    const token = await Auth.getIdToken();
+    if (!token) throw new Error('Not signed in');
+    const res = await fetch(`${ENDPOINT}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${token}` } })
       .catch(() => { throw new Error('the hardwareForecast Cloud Function did not respond — check it is deployed'); });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || `HubSpot request failed (${res.status})`);

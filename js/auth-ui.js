@@ -31,14 +31,6 @@ const AuthUI = (() => {
           ${fallback ? `
             <div style="margin:22px 0 14px;border-top:1px solid var(--border);padding-top:18px;">
               <div style="font-size:11px;font-weight:700;color:var(--text-hint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:12px;">Break-glass admin sign-in</div>
-              <div class="form-group" style="margin-bottom:14px;">
-                <label class="form-label">Email address</label>
-                <input class="fi" id="login-email" type="email" autocomplete="email" />
-              </div>
-              <div class="form-group" style="margin-bottom:16px;">
-                <label class="form-label">Password</label>
-                <input class="fi" id="login-password" type="password" autocomplete="current-password" />
-              </div>
               <button class="btn btn-ghost login-btn" id="login-btn">Sign in with password</button>
             </div>` : ''}
           <div class="login-footer">AIO App Inventory · Authorised users only</div>
@@ -55,16 +47,14 @@ const AuthUI = (() => {
     function describe(e) {
       const code = e && e.code ? e.code : 'unknown';
       const known = {
-        'auth/popup-closed-by-user':
-          'The Microsoft window closed before sign-in finished. If you did not close it, your browser may be blocking it — try Chrome or Edge, and tell an administrator.',
-        'auth/cancelled-popup-request':
-          'Sign-in was interrupted. Please try again.',
-        'auth/account-exists-with-different-credential':
-          'An older account already uses this email address. Ask an administrator to finish moving it over.',
-        'auth/unauthorized-domain':
-          'This site is not an authorised sign-in domain for AIO. Contact an administrator.',
-        'auth/popup-blocked':
-          'Your browser blocked the Microsoft sign-in window. Allow pop-ups for this site and try again.',
+        'access_denied':
+          'Sign-in was cancelled or refused. If you did not cancel it, ask an administrator to check your access.',
+        'state-mismatch':
+          'Sign-in did not match this browser tab. Please try again.',
+        'invalid_grant':
+          'Sign-in took too long or was already used. Please try again.',
+        'cancelled':
+          'Sign-in was cancelled.',
       };
       const msg = known[code] || 'Sign in failed. Please try again, or contact an administrator if this continues.';
       return `${msg} (${code})`;
@@ -92,33 +82,20 @@ const AuthUI = (() => {
 
     if (!fallback) return;
 
-    const doLogin = async () => {
-      const email = document.getElementById('login-email').value.trim();
-      const pass  = document.getElementById('login-password').value;
-      const btn   = document.getElementById('login-btn');
-
-      if (!email || !pass) { showError('Please enter your email and password.'); return; }
+    // Cognito's own username/password page, for the one break-glass account
+    document.getElementById('login-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('login-btn');
       btn.textContent = 'Signing in...';
       btn.disabled = true;
-
       try {
-        await Auth.signIn(email, pass);
+        await Auth.signInBreakGlass();
         window.location.reload();
       } catch (e) {
         btn.textContent = 'Sign in with password';
         btn.disabled = false;
-        const msg = e.code === 'auth/invalid-credential' || e.code === 'auth/wrong-password' || e.code === 'auth/user-not-found'
-          ? 'Incorrect email or password.'
-          : e.code === 'auth/too-many-requests'
-          ? 'Too many attempts. Please try again later.'
-          : 'Sign in failed. Please try again.';
-        showError(msg);
+        showError(describe(e));
       }
-    };
-
-    document.getElementById('login-btn').addEventListener('click', doLogin);
-    document.getElementById('login-password').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
-    setTimeout(() => document.getElementById('login-email')?.focus(), 100);
+    });
   }
 
   // ── Inject user bar into the sidebar foot ─────────────────────────────

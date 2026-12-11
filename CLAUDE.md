@@ -76,6 +76,25 @@ without Firebase.
 - `ENTRA-SETUP.md` — Entra app registration + Firebase console setup, and the break-glass admin login.
 - `assets/` — AIO brand kit assets (source: `/Volumes/Shaheer T7/Projects - AIO/AIO Brand Kit/`, see its `DESIGN-LANGUAGE.md`): `aio-mark.svg` / `aio-mark-white.svg` logos, `favicon.svg`, `apple-touch-icon.png`, and Coolvetica fonts (headings via `--font-display`; Poppins stays the UI font). Electric Blue (`--electric*`) is the secondary colour and backs the `--info-*` tokens. `logo.png` is the old logo and is now unused. `.nojekyll` — leftover from an earlier GitHub Pages setup; a stale Pages build still exists at `shaheeraio.github.io/aioinventory` but Vercel is what people use.
 
+## AWS branch (`aws`) — the move off Vercel + Firebase
+On this branch the browser has **no Firebase code**. One Node server (`server/`, Express 5 + `pg`,
+container via `Dockerfile`, ECS behind `aio-internal-alb`) serves the page, the data API and the
+former Cloud Functions; Postgres replaces Firestore/Storage; Cognito (Entra as identity provider)
+replaces Firebase Auth. See `AWS-SETUP.md`. Key points:
+- `js/db.js` keeps its public API; storage is `GET/PATCH /api/data` (whole fields, last write wins),
+  `POST /api/data/op` (append movements/pendingDeployments/rfqs, upsert/remove auditRecords) and live
+  updates over `/api/events` (Postgres NOTIFY → SSE). One `fields` row per former top-level field.
+- `server/rules.js` is what `firestore.rules` enforced (role gates, pendingUsers, who may change users,
+  first-sign-in profile resolution incl. joining a Firebase-era profile by email). Change both together
+  while Firebase is still live.
+- `server/functions-shim.js` runs `functions/index.js` **unchanged** by standing in for
+  `firebase-functions`/`firebase-admin`; endpoints are `/fn/<name>`. Keep `functions/` Firebase-compatible
+  until Firebase is retired.
+- `Auth.getIdToken()` / `Auth.api()` / `Auth.apiJSON()` attach the Cognito ID token to server calls.
+- Local: `AUTH_MODE=dev` (email prompt, refused when `NODE_ENV=production`). Data copy:
+  `server/scripts/import-firebase.js` (reads Firebase only, verifies stock figures match).
+- Tests: `node test/aws-server.test.js` (set `TEST_DATABASE_URL` to an empty Postgres to include the store).
+
 ## Stage sandbox
 `js/env.js` (`ENV`) picks the backend by hostname: only `aioinventory.vercel.app` uses production
 (`aio-inventory-b9b29`); every other host — `https://aioinventory-stage.vercel.app` (the `stage` branch),

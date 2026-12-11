@@ -3,24 +3,22 @@
  *
  * Every write the app makes goes through a DB.* method, so this module wraps
  * those methods and records each call — stamped with the signed-in account —
- * as a doc in the Firestore `activityLog` collection. firestore.rules make that
- * collection append-only: nobody can edit or delete an entry from the app, and
- * the uid/email on an entry must be the account that wrote it.
+ * as a row in the server's activity_log table (POST /api/activity). The server
+ * only ever appends: nobody can edit or delete an entry, and it stamps the
+ * uid/email/role and time itself from the caller's sign-in.
  *
  * One click often fans out into many DB calls (receiving a shipment sets a cost
  * and a PO on every serial), so calls made within FLUSH_MS of each other are
  * written as ONE entry with several operations.
  *
- * Entries are queued in localStorage until Firestore confirms them, so a flaky
+ * Entries are queued in localStorage until the server confirms them, so a flaky
  * connection or a closed tab doesn't lose them — they are retried next load.
  */
 
 const Activity = (() => {
-  const FS_URL   = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
-  const COLL     = 'activityLog';
   const FLUSH_MS = 400;
   const QUEUE_KEY = 'aio_activity_q';
-  const MAX_DETAIL = 200000;  // chars — keeps an entry far below Firestore's 1MB doc limit
+  const MAX_DETAIL = 200000;  // chars
   const MAX_SERIALS = 2000;
 
   let _ops = [];
@@ -143,13 +141,7 @@ const Activity = (() => {
   });
 
   // ── User management (auth.js) ───────────────────────────────────────────
-  async function _userDoc(uid) {
-    try {
-      const { getFirestore, doc, getDoc } = await import(FS_URL);
-      const s = await getDoc(doc(getFirestore(), 'users', uid));
-      return s.exists() ? s.data() : {};
-    } catch(_) { return {}; }
-  }
+  const _userDoc = uid => UserManager.getUser(uid);
   const who = u => `${u.name || '?'} (${u.email || '?'})`;
   const _updateRole = UserManager.updateUserRole, _deleteUser = UserManager.deleteUser, _reactivate = UserManager.reactivateUser, _updatePerms = UserManager.updateUserPerms;
   UserManager.updateUserRole = async (uid, role) => {
@@ -189,7 +181,7 @@ const Activity = (() => {
     return _signOut(...args);
   };
 
-  // ── Queue → entry → Firestore ───────────────────────────────────────────
+  // ── Queue → entry → server ──────────────────────────────────────────────
   function _queue(op) {
     _ops.push(op);
     if (!_timer) _timer = setTimeout(_flush, FLUSH_MS);
@@ -212,7 +204,7 @@ const Activity = (() => {
     clearTimeout(_timer); _timer = null;
     if (!_ops.length) return;
     const user = Auth.getUser();
-    if (!user) { _ops = []; return; }  // not signed in — rules would reject it anyway
+    if (!user) { _ops = []; return; }  // not signed in — the server would reject it anyway
     const ops = _merge(_ops); _ops = [];
 
     const serials = [...new Set(ops.flatMap(o => o.serials || []).filter(Boolean).map(s => String(s).toUpperCase()))];
@@ -241,22 +233,18 @@ const Activity = (() => {
     _inFlight.add(entry.id);
     const done = () => _writeQ(_readQ().filter(e => e.id !== entry.id));
     try {
-      const { getFirestore, doc, setDoc, serverTimestamp } = await import(FS_URL);
-      const { id, ...fields } = entry;
-      // Doc id = entry id, so a retry after an unconfirmed write can't duplicate it
-      await setDoc(doc(getFirestore(), COLL, id), { ...fields, at: serverTimestamp() });
-      done();
+      // The server ignores an id it already has, so a retry can't duplicate an entry
+      const res = await Auth.api('/api/activity', { method: 'POST', body: entry });
+      if (res.ok || res.status === 400) done();   // 400 would never succeed — don't retry it forever
+      else console.warn('[Activity] log write failed (' + res.status + ') — will retry on next load');
     } catch(e) {
-      // The rules refuse overwriting an entry, so when retrying our own entry a
-      // denial means an earlier, unconfirmed attempt already landed
-      if (isRetry && e.code === 'permission-denied') done();
-      else console.warn('[Activity] log write failed — will retry on next load:', e);
+      console.warn('[Activity] log write failed — will retry on next load:', e);
     } finally {
       _inFlight.delete(entry.id);
     }
   }
 
-  // Only replay this user's entries — the rules won't accept anyone else's
+  // Only replay this user's entries — the server would file anyone else's under this user
   function _replay() {
     const uid = Auth.getUser()?.uid;
     _readQ().filter(e => e.uid === uid).forEach(e => _send(e, true));
@@ -266,30 +254,28 @@ const Activity = (() => {
 
   window.addEventListener('pagehide', () => { if (_ops.length) _flush(); });
 
-  // ── Viewer (admin only; the rules refuse reads from anyone else) ─────────
+  // ── Viewer (admin only; the server refuses reads from anyone else) ───────
   const PAGE = 200;
-  let _rows = [], _lastDoc = null, _done = false, _wired = false;
+  let _rows = [], _done = false, _wired = false;
 
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c])); }
   const el = id => document.getElementById(id);
-  const when = r => r.at?.toDate ? r.at.toDate() : new Date(r.clientAt);
+  const when = r => new Date(r.at || r.clientAt);
 
   async function _load(reset) {
-    if (reset) { _rows = []; _lastDoc = null; _done = false; }
+    if (reset) { _rows = []; _done = false; }
     if (_done) return;
     el('act-summary').textContent = 'Loading…';
     try {
-      const { getFirestore, collection, query, orderBy, where, limit, startAfter, getDocs, Timestamp } = await import(FS_URL);
-      const cons = [orderBy('at', 'desc')];
+      const q = new URLSearchParams({ limit: PAGE });
       const from = el('act-date-from').value, to = el('act-date-to').value;
-      if (from) cons.push(where('at', '>=', Timestamp.fromDate(new Date(from + 'T00:00:00'))));
-      if (to)   cons.push(where('at', '<=', Timestamp.fromDate(new Date(to + 'T23:59:59.999'))));
-      if (_lastDoc) cons.push(startAfter(_lastDoc));
-      cons.push(limit(PAGE));
-      const snap = await getDocs(query(collection(getFirestore(), COLL), ...cons));
-      snap.docs.forEach(d => _rows.push({ id: d.id, ...d.data() }));
-      _lastDoc = snap.docs[snap.docs.length - 1] || _lastDoc;
-      if (snap.docs.length < PAGE) _done = true;
+      if (from) q.set('from', new Date(from + 'T00:00:00').toISOString());
+      if (to)   q.set('to', new Date(to + 'T23:59:59.999').toISOString());
+      const last = _rows[_rows.length - 1];
+      if (last) { q.set('beforeAt', last.at); q.set('beforeId', last.id); }
+      const { rows } = await Auth.apiJSON('/api/activity?' + q);
+      _rows.push(...rows);
+      if (rows.length < PAGE) _done = true;
     } catch(e) {
       el('act-summary').textContent = 'Could not load the activity log: ' + (e.message || e);
       return;

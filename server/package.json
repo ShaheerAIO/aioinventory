@@ -1,0 +1,15 @@
+{
+  "name": "aio-inventory-server",
+  "private": true,
+  "description": "AIO Inventory on AWS: web app, data API (Postgres) and the former Cloud Functions",
+  "engines": { "node": "22" },
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "aws-jwt-verify": "^5.2.1",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  }
+}

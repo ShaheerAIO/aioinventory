@@ -20,10 +20,9 @@ const HubspotPicker = (() => {
   }
 
   async function idToken() {
-    const { getAuth } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-    const user = getAuth().currentUser;
-    if (!user) throw new Error('Not signed in');
-    return user.getIdToken();
+    const token = await Auth.getIdToken();
+    if (!token) throw new Error('Not signed in');
+    return token;
   }
 
   async function search(term) {

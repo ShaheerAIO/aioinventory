@@ -1,104 +1,139 @@
 /**
- * db.js — AIO Inventory · Firebase Firestore backend
+ * db.js — AIO Inventory · storage layer (AWS: Postgres behind the app's own server)
+ *
+ * All data lives in memory as `_data`, loaded once from GET /api/data and kept in
+ * step with everyone else through live updates (GET /api/events). Each top-level
+ * field (movements, shipments, orders, ...) is stored separately on the server:
+ *   - most writes send whole fields (PATCH /api/data) — last write to a field wins
+ *   - movements, staged deployments and RFQs are appended record by record and
+ *     audit records are saved/deleted one at a time (POST /api/data/op), so two
+ *     people adding at once can never overwrite each other
  */
-const DB_CONFIG = ENV.firebase;
-
 const DB = (() => {
-  let _pendingWrite = false;
   let _data  = { movements: [], thresholds: {}, shipments: [], transfers: [], serialCosts: {}, serialConditions: {}, customSuppliers: [], customLocations: [], orders: [], suppliers: [], productRecords: [], auditRecords: [], pendingUsers: {}, pendingDeployments: [], rfqs: [], pausedAudits: {}, hubspotCompanyMap: {}, hubspotIgnored: [], deviceLocationMap: {}, forecastSettings: {} };
-  // Split storage — the escape hatch from the 1MB per-document limit.
-  // When main doc has `auditsSplit: true`, audit records live in the `audits`
-  // collection (one doc per count). When it has `movementsSplit: true`, the
-  // movements ledger lives in inventory/movements. _data stays the in-memory
-  // home for both either way, so readers don't care.
-  let _auditsSplit = false;
-  let _auditsUnsub = null;
-  let _movementsSplit = false;
-  let _movementsUnsub = null;
 
-  function _assignData(d) {
-    _auditsSplit    = !!d.auditsSplit;
-    _movementsSplit = !!d.movementsSplit;
-    _data = { movements: _movementsSplit ? (_data.movements||[]) : (d.movements||[]), thresholds: d.thresholds||{}, shipments: d.shipments||[], transfers: d.transfers||[], serialCosts: d.serialCosts||{}, serialConditions: d.serialConditions||{}, purchaseOrders: d.purchaseOrders||{}, serialPOs: d.serialPOs||{}, serialEvents: d.serialEvents||{}, customSuppliers: d.customSuppliers||[], customLocations: d.customLocations||[], orders: d.orders||[], suppliers: d.suppliers||[], productRecords: d.productRecords||[], auditRecords: _auditsSplit ? (_data.auditRecords||[]) : (d.auditRecords||[]), pendingUsers: d.pendingUsers||{}, pendingDeployments: d.pendingDeployments||[], rfqs: d.rfqs||[], pausedAudits: d.pausedAudits||{}, hubspotCompanyMap: d.hubspotCompanyMap||{}, hubspotIgnored: d.hubspotIgnored||[], deviceLocationMap: d.deviceLocationMap||{}, forecastSettings: d.forecastSettings||{} };
+  // Default for every field the app knows about; anything else the server sends is kept as is
+  const DEFAULTS = { movements: [], thresholds: {}, shipments: [], transfers: [], serialCosts: {}, serialConditions: {}, purchaseOrders: {}, serialPOs: {}, serialEvents: {}, customSuppliers: [], customLocations: [], orders: [], suppliers: [], productRecords: [], auditRecords: [], pendingUsers: {}, pendingDeployments: [], rfqs: [], pausedAudits: {}, hubspotCompanyMap: {}, hubspotIgnored: [], deviceLocationMap: {}, forecastSettings: {} };
+  const _clone = v => JSON.parse(JSON.stringify(v));
+
+  // Set the fields the server sent; with `all`, reset every known field first
+  function _assignData(fields, all) {
+    if (all) {
+      _data = {};
+      Object.keys(DEFAULTS).forEach(k => { _data[k] = _clone(DEFAULTS[k]); });
+    }
+    Object.keys(fields).forEach(k => { _data[k] = fields[k] == null ? _clone(DEFAULTS[k] ?? null) : fields[k]; });
   }
 
-  // Movements are identified by id; very old records without one fall back to
-  // their JSON shape (mirrors arrayUnion's identical-object dedupe semantics).
-  function _mvKey(r) { return r && r.id != null ? 'i' + r.id : 'j' + JSON.stringify(r); }
-  let _db    = null;
   let _ready = false;
   let _onReadyCallbacks = [];
+  let _connected = false;
+  let _lastVersion = 0;          // highest change number seen from the server
+  const _clientId = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
   async function init() {
+    const signedIn = await new Promise(resolve => Auth.onReady(resolve));
+    if (!signedIn) return;        // the login screen shows; nothing to load
     try {
-      const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
-      const { getFirestore, doc, getDoc, setDoc, onSnapshot } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-
-      const app = getApps().length ? getApps()[0] : initializeApp(DB_CONFIG);
-      _db = getFirestore(app);
-
-      const docRef = doc(_db, 'inventory', 'main');
-      const snap   = await getDoc(docRef);
-      if (snap.exists()) {
-        _assignData(snap.data());
-      } else {
-        await setDoc(docRef, _data);
-      }
-      const d0 = snap.exists() ? snap.data() : {};
-      if (_auditsSplit) {
-        await _initAuditsSplit();
-        if (Array.isArray(d0.auditRecords) && d0.auditRecords.length) _sweepLegacyAudits(d0.auditRecords);
-      }
-      if (_movementsSplit) {
-        await _initMovementsSplit();
-        if (Array.isArray(d0.movements) && d0.movements.length) _sweepLegacyMovements(d0.movements);
-      }
-
-      // Real-time listener — keeps all users in sync
-      onSnapshot(docRef, snap => {
-        if (!snap.exists()) return;
-        if (_pendingWrite) return;
-        const d = snap.data();
-        const wasAuditsSplit = _auditsSplit, wasMovementsSplit = _movementsSplit;
-        _assignData(d);
-        // An admin ran the split while this tab was open
-        if (_auditsSplit && !wasAuditsSplit) _initAuditsSplit();
-        if (_movementsSplit && !wasMovementsSplit) _initMovementsSplit();
-        // An old-cache client wrote split-out data back into main — absorb & remove it
-        if (_auditsSplit && Array.isArray(d.auditRecords) && d.auditRecords.length) _sweepLegacyAudits(d.auditRecords);
-        if (_movementsSplit && Array.isArray(d.movements) && d.movements.length) _sweepLegacyMovements(d.movements);
-        if (typeof _currentView !== 'undefined') _refreshView();
-      });
-
-      _ready = true;
-      _onReadyCallbacks.forEach(fn => fn());
-      // Surface the size warning on load (not just on save) so the admin sees the split button
-      if (typeof Auth !== 'undefined' && Auth.onReady) Auth.onReady(() => { const n = _mainSize(); if (n > 850000) _sizeBanner(n); });
-      _walReplay(); // re-attempt any appends that never got server-confirmed last session
+      const d = await Auth.apiJSON('/api/data');
+      _assignData(d.fields, true);
+      _lastVersion = d.version;
+      _connected = true;
+      _listen();
     } catch(err) {
       console.error('DB init error:', err);
       _loadLS();
-      _ready = true;
-      _onReadyCallbacks.forEach(fn => fn());
     }
+    _ready = true;
+    _onReadyCallbacks.forEach(fn => fn());
+    _walReplay(); // re-attempt any appends that never got server-confirmed last session
   }
 
   function _loadLS() {
     try { const r = localStorage.getItem('aio_inventory_v2'); if (r) { const d=JSON.parse(r); _data={movements:[],thresholds:{},shipments:[],serialCosts:{},...d}; } } catch(e) {}
   }
 
-  const FS_URL = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+  // ── Live updates ──────────────────────────────────────────────────────
+  // The server sends { fields, version, clientId } whenever data changes. Our own
+  // writes are skipped. Someone else's are fetched — but not while one of our
+  // writes is in flight, or the fetch could hand back a field our write is about
+  // to change; those wait until our writes settle.
+  let _inFlight = 0;
+  const _dirty = new Set();
+  let _resyncNeeded = false;
 
-  // Fields written by the generic _save(). `movements` and `pendingDeployments`
-  // are deliberately EXCLUDED: they have their own append-safe write paths
-  // (arrayUnion) so that concurrent users can never overwrite each other's
-  // additions. Ops that legitimately rewrite those arrays (delete/rename serial,
-  // confirm/unstage pending) pass them explicitly via _persist().
-  const SAVE_FIELDS = ['thresholds','shipments','transfers','serialCosts','serialConditions','purchaseOrders','serialPOs','serialEvents','customSuppliers','customLocations','orders','suppliers','productRecords','auditRecords','pendingUsers','pausedAudits','hubspotCompanyMap','hubspotIgnored','deviceLocationMap','forecastSettings'];
+  async function _listen() {
+    for (;;) {
+      try {
+        const res = await Auth.api('/api/events');
+        if (!res.ok || !res.body) throw new Error('events ' + res.status);
+        if (_resyncNeeded) _catchUp();
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          let i;
+          while ((i = buf.indexOf('\n\n')) > -1) {
+            const block = buf.slice(0, i); buf = buf.slice(i + 2);
+            const line = block.split('\n').find(l => l.startsWith('data: '));
+            if (line) { try { _onEvent(JSON.parse(line.slice(6))); } catch(_) {} }
+          }
+        }
+      } catch(e) {
+        console.warn('[DB] live updates disconnected — reconnecting', e && e.message);
+      }
+      _resyncNeeded = true;
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
 
-  // A write that HANGS (no network / blocked webchannel) never rejects — the
-  // Firestore SDK just queues it in memory. Without a timeout that is invisible:
-  // no error, no banner, and the queued write dies with the tab. Race it.
+  function _onEvent(ev) {
+    if (ev.resync) { _catchUp(); return; }
+    if (ev.clientId === _clientId) { _lastVersion = Math.max(_lastVersion, ev.version || 0); return; }
+    (ev.fields || []).forEach(f => _dirty.add(f));
+    _fetchDirty();
+  }
+
+  async function _fetchDirty() {
+    if (_inFlight > 0 || !_dirty.size) return;
+    const names = [..._dirty]; _dirty.clear();
+    try {
+      const d = await Auth.apiJSON('/api/data?fields=' + encodeURIComponent(names.join(',')));
+      if (_inFlight > 0) { names.forEach(n => _dirty.add(n)); return; }   // a write started meanwhile — fetch again after it
+      const fields = {};
+      names.forEach(n => { fields[n] = n in d.fields ? d.fields[n] : null; });
+      _assignData(fields);
+      _lastVersion = Math.max(_lastVersion, d.version);
+      _changed();
+    } catch(e) {
+      names.forEach(n => _dirty.add(n));
+      console.warn('[DB] could not fetch changed data', e);
+    }
+  }
+
+  // After a disconnect: everything changed since the last change we saw
+  async function _catchUp() {
+    _resyncNeeded = false;
+    try {
+      const d = await Auth.apiJSON('/api/data?since=' + _lastVersion);
+      Object.keys(d.fields).forEach(n => _dirty.add(n));
+      _fetchDirty();
+    } catch(e) { _resyncNeeded = true; }
+  }
+
+  function _changed() { if (typeof _currentView !== 'undefined') _refreshView(); }
+
+  // Fields written by the generic _save(). `movements`, `pendingDeployments`,
+  // `rfqs` and `auditRecords` are deliberately EXCLUDED: they have their own
+  // record-level write paths so that concurrent users can never overwrite each
+  // other's additions. Ops that legitimately rewrite those arrays (delete/rename
+  // serial, confirm/unstage pending) pass them explicitly via _persist().
+  const SAVE_FIELDS = ['thresholds','shipments','transfers','serialCosts','serialConditions','purchaseOrders','serialPOs','serialEvents','customSuppliers','customLocations','orders','suppliers','productRecords','pendingUsers','pausedAudits','hubspotCompanyMap','hubspotIgnored','deviceLocationMap','forecastSettings'];
+
+  // A write that HANGS (no network) would otherwise be invisible: no error, no
+  // banner, and the change dies with the tab. Race it against a timer.
   function _withTimeout(p, ms = 10000) {
     return new Promise((resolve, reject) => {
       const t = setTimeout(() => {
@@ -128,31 +163,30 @@ const DB = (() => {
     _saveBanner('⚠️ <b>NOT CONNECTED TO THE SERVER.</b> Your changes are saved only on this device and are NOT syncing to the team. Refresh the page; if this keeps happening, tell the admin.');
   }
 
-  // Run a Firestore write with timeout + loud failure. If a timed-out write
-  // eventually lands (connection came back while the tab stayed open), clear
-  // the banner so the user knows they are safe again. onOk runs exactly once
-  // when the write is confirmed on the server (used to clear WAL entries).
-  async function _guardedWrite(makeWrite, onOk, retriable) {
+  // Send one write to the server with a timeout + loud failure. If a timed-out
+  // write eventually lands, clear the banner so the user knows they are safe
+  // again. onOk runs exactly once when the server confirms it (clears WAL entries).
+  async function _guardedWrite(path, method, body, onOk, retriable) {
     const ok = () => { _writeOk(); if (onOk) { onOk(); onOk = null; } };
+    _inFlight++;
+    const w = Auth.apiJSON(path, { method, body: { ...body, clientId: _clientId } });
+    const settled = w.catch(() => {}).finally(() => { _inFlight--; _fetchDirty(); });
     try {
-      const w = makeWrite();
-      try {
-        await _withTimeout(w);
-        ok();
-      } catch(e) {
-        _writeFail(e, retriable);
-        if (e && e._timeout) w.then(ok, (e2) => _writeFail(e2, retriable));
-      }
-    } catch(e) { _writeFail(e, retriable); }
-    finally { setTimeout(() => { _pendingWrite = false; }, 1000); }
+      await _withTimeout(w);
+      ok();
+    } catch(e) {
+      _writeFail(e, retriable);
+      if (e && e._timeout) w.then(ok, (e2) => _writeFail(e2, retriable));
+    }
+    return settled;
   }
 
   // ── Write-ahead log for appends ──────────────────────────────────────
-  // New movements / pending deployments are journalled to localStorage BEFORE
-  // the server write is attempted and cleared only on server ack. If a write
-  // hangs (dead connection) and the user refreshes or closes the tab, the
+  // New movements / pending deployments / RFQs are journalled to localStorage
+  // BEFORE the server write is attempted and cleared only on server ack. If a
+  // write hangs (dead connection) and the user refreshes or closes the tab, the
   // records are REPLAYED on next load instead of dying with the tab.
-  // Replay is safe: arrayUnion cannot insert a duplicate of an identical record.
+  // Replay is safe: the server never appends a record whose id it already has.
   const WAL_KEY = 'aio_wal_v1';
   function _walRead() {
     try { return JSON.parse(localStorage.getItem(WAL_KEY)) || []; } catch(_) { return []; }
@@ -182,239 +216,44 @@ const DB = (() => {
       const have = new Set(arr.map(x => x && x.id));
       const missing = entry.items.filter(x => x && !have.has(x.id));
       arr.push(...missing);
-      // Re-attempt the server append (arrayUnion dedupes if it already landed);
+      // Re-attempt the server append (it skips records it already has);
       // WAL entry is cleared only when the server confirms.
       _appendArray(entry.field, entry.items, entry.id);
     });
     if (typeof _currentView !== 'undefined') { try { _refreshView(); } catch(_) {} }
   }
 
-  // Field-scoped save: updateDoc only touches the named fields, so it can
-  // never wipe out another user's concurrent movement/pending appends.
+  // Field-scoped save: only the named fields are sent, so it can never wipe out
+  // another user's concurrent movement/pending appends.
   async function _persist(fieldNames) {
-    if (!_db) { _noDbFail(); return; }
-    try {
-      const len = _mainSize();
-      if (len > 850000) _sizeBanner(len);
-      const { doc, updateDoc, writeBatch } = await import(FS_URL);
-      const upd = {}, movUpd = {};
-      for (const k of fieldNames) {
-        if (_auditsSplit && k === 'auditRecords') continue; // records live in the audits collection now
-        if (_data[k] === undefined) continue;
-        if (_movementsSplit && k === 'movements') movUpd.movements = _data.movements; // ledger lives in inventory/movements now
-        else upd[k] = _data[k];
-      }
-      if (Object.keys(movUpd).length) {
-        // Touching both docs (delete/rename serial) — batch keeps it atomic
-        await _guardedWrite(() => {
-          const b = writeBatch(_db);
-          if (Object.keys(upd).length) b.update(doc(_db, 'inventory', 'main'), upd);
-          b.update(doc(_db, 'inventory', 'movements'), movUpd);
-          return b.commit();
-        });
-      } else {
-        await _guardedWrite(() => updateDoc(doc(_db, 'inventory', 'main'), upd));
-      }
-    } catch(e) { _writeFail(e); }
+    if (!_connected) { _noDbFail(); return; }
+    const fields = {};
+    for (const k of fieldNames) if (_data[k] !== undefined) fields[k] = _data[k];
+    return _guardedWrite('/api/data', 'PATCH', { fields });
   }
 
-  // What actually gets stored in inventory/main (excludes split-out data)
-  function _mainDocData() {
-    if (!_auditsSplit && !_movementsSplit) return _data;
-    const copy = { ..._data };
-    if (_auditsSplit)    { copy.auditsSplit = true;    delete copy.auditRecords; }
-    if (_movementsSplit) { copy.movementsSplit = true; delete copy.movements; }
-    return copy;
-  }
-  function _mainSize() { try { return JSON.stringify(_mainDocData()).length; } catch(_) { return 0; } }
-
-  // ── Split audit records into their own collection (audits/<id>) ─────────
-  function _initAuditsSplit() {
-    if (_auditsUnsub) return Promise.resolve();
-    return new Promise(resolve => {
-      let first = true;
-      const done = () => { if (first) { first = false; resolve(); } };
-      import(FS_URL).then(({ collection, onSnapshot }) => {
-        _auditsUnsub = onSnapshot(collection(_db, 'audits'), snap => {
-          _data.auditRecords = snap.docs.map(x => x.data()).sort((a, b) => (a.id || 0) - (b.id || 0));
-          if (first) done();
-          else if (typeof _currentView !== 'undefined') _refreshView();
-        }, err => { console.error('[DB] audits listener error:', err); done(); });
-      }).catch(err => { console.error('[DB] audits listener failed to start:', err); done(); });
-    });
-  }
-
-  async function _writeAuditDocs(records) {
-    const { doc, writeBatch } = await import(FS_URL);
-    // Flush by count AND accumulated size — a batch is limited to 500 writes / ~10MiB
-    let b = writeBatch(_db), n = 0, bytes = 0;
-    for (const r of records) {
-      b.set(doc(_db, 'audits', String(r.id)), r);
-      n++; bytes += JSON.stringify(r).length;
-      if (n >= 100 || bytes > 2000000) { await b.commit(); b = writeBatch(_db); n = 0; bytes = 0; }
-    }
-    if (n > 0) await b.commit();
-  }
-
-  // ── Split movements ledger into its own doc (inventory/movements) ───────
-  function _initMovementsSplit() {
-    if (_movementsUnsub) return Promise.resolve();
-    return new Promise(resolve => {
-      let first = true;
-      const done = () => { if (first) { first = false; resolve(); } };
-      import(FS_URL).then(({ doc, onSnapshot }) => {
-        _movementsUnsub = onSnapshot(doc(_db, 'inventory', 'movements'), snap => {
-          _data.movements = (snap.exists() && snap.data().movements) || [];
-          if (first) done();
-          else if (typeof _currentView !== 'undefined') _refreshView();
-        }, err => { console.error('[DB] movements listener error:', err); done(); });
-      }).catch(err => { console.error('[DB] movements listener failed to start:', err); done(); });
-    });
-  }
-
-  // One-time migration, run by an admin from the size banner (or console:
-  // DB.splitStorage()). Moves audit records to the audits collection and the
-  // movements ledger to inventory/movements. Idempotent — safe to re-run.
-  // NOTE: the HubSpot sync Cloud Function must be deployed with movementsSplit
-  // support BEFORE this runs, or the nightly sync reads an empty ledger.
-  async function splitStorage() {
-    if (!_db) throw new Error('Not connected to the server');
-    const { doc, getDoc, deleteField, runTransaction } = await import(FS_URL);
-    const mainRef = doc(_db, 'inventory', 'main');
-    const mvRef   = doc(_db, 'inventory', 'movements');
-
-    // Pre-write audit records to the collection (batched — too many for one
-    // transaction). Anything that appears after this read is caught below.
-    const preSnap = await getDoc(mainRef);
-    const pre = preSnap.exists() ? preSnap.data() : {};
-    const byId = new Map();
-    [...(pre.auditRecords || []), ...(_data.auditRecords || [])].forEach((r, i) => {
-      if (!r) return;
-      if (r.id == null) r.id = (Date.parse(r.date) || 0) + i; // ancient record without an id — don't drop it
-      byId.set(String(r.id), r);
-    });
-    if (!_auditsSplit) await _writeAuditDocs([...byId.values()]);
-
-    // Atomically: merge the ledger into inventory/movements, absorb any audit
-    // records added since the pre-write, flip both flags, drop the big arrays.
-    // The transaction retries if main changes underneath — nothing can be lost
-    // between the copy and the deleteField.
-    let mvCount = 0, lateAudits = 0;
-    await runTransaction(_db, async tx => {
-      const mainSnap = await tx.get(mainRef);
-      const mvSnap   = await tx.get(mvRef);
-      const d = mainSnap.exists() ? mainSnap.data() : {};
-      const merged = [...(mvSnap.exists() ? (mvSnap.data().movements || []) : [])];
-      const have = new Set(merged.map(_mvKey));
-      [...(d.movements || []), ...(_data.movements || [])].forEach(r => {
-        if (r && !have.has(_mvKey(r))) { have.add(_mvKey(r)); merged.push(r); }
-      });
-      const newAudits = (d.auditRecords || []).filter(r => r && r.id != null && !byId.has(String(r.id)));
-      newAudits.forEach(r => tx.set(doc(_db, 'audits', String(r.id)), r));
-      tx.set(mvRef, { movements: merged });
-      tx.update(mainRef, {
-        auditsSplit: true, movementsSplit: true,
-        auditRecords: deleteField(), movements: deleteField(),
-      });
-      mvCount = merged.length; lateAudits = newAudits.length;
-      _data.movements = merged;
-    });
-
-    _auditsSplit = true; _movementsSplit = true;
-    _data.auditRecords = [...byId.values()].sort((a, b) => (a.id || 0) - (b.id || 0));
-    await _initAuditsSplit();
-    await _initMovementsSplit();
-    const auditCount = byId.size + lateAudits;
-    console.warn('[DB] split complete — ' + auditCount + ' count records + ' + mvCount + ' movements moved out; main doc is now ~' + Math.round(_mainSize() / 1024) + 'KB');
-    return { audits: auditCount, movements: mvCount };
-  }
-
-  // After the split, an old-cache tab's _save() can write the whole auditRecords
-  // array back into main. Absorb anything new by id, then delete the field again.
-  let _sweeping = false;
-  async function _sweepLegacyAudits(legacy) {
-    if (_sweeping || !Array.isArray(legacy) || !legacy.length) return;
-    _sweeping = true;
-    try {
-      const have = new Set((_data.auditRecords || []).map(r => String(r.id)));
-      const missing = legacy.filter(r => r && r.id != null && !have.has(String(r.id)));
-      if (missing.length) await _writeAuditDocs(missing);
-      const { doc, updateDoc, deleteField } = await import(FS_URL);
-      await updateDoc(doc(_db, 'inventory', 'main'), { auditRecords: deleteField() });
-      console.warn('[DB] swept ' + missing.length + ' legacy audit record(s) written by an old-version tab');
-    } catch(e) { console.error('[DB] audit sweep failed:', e); }
-    finally { _sweeping = false; }
-  }
-
-  // Same for movements: an old-cache tab's arrayUnion appends land in main —
-  // absorb them into inventory/movements, then delete the field again.
-  let _mvSweeping = false;
-  async function _sweepLegacyMovements(legacy) {
-    if (_mvSweeping || !Array.isArray(legacy) || !legacy.length) return;
-    _mvSweeping = true;
-    try {
-      const { doc, updateDoc, deleteField, arrayUnion } = await import(FS_URL);
-      const have = new Set((_data.movements || []).map(_mvKey));
-      const missing = legacy.filter(r => r && !have.has(_mvKey(r)));
-      if (missing.length) {
-        _data.movements.push(...missing);
-        await updateDoc(doc(_db, 'inventory', 'movements'), { movements: arrayUnion(...missing) });
-      }
-      await updateDoc(doc(_db, 'inventory', 'main'), { movements: deleteField() });
-      console.warn('[DB] swept ' + missing.length + ' legacy movement(s) written by an old-version tab');
-    } catch(e) { console.error('[DB] movements sweep failed:', e); }
-    finally { _mvSweeping = false; }
-  }
-
-  async function _saveAuditDoc(record) {
-    if (!_db) { _noDbFail(); return; }
-    try {
-      const { doc, setDoc } = await import(FS_URL);
-      await _guardedWrite(() => setDoc(doc(_db, 'audits', String(record.id)), record));
-    } catch(e) { _writeFail(e); }
-  }
-  async function _deleteAuditDoc(id) {
-    if (!_db) { _noDbFail(); return; }
-    try {
-      const { doc, deleteDoc } = await import(FS_URL);
-      await _guardedWrite(() => deleteDoc(doc(_db, 'audits', String(id))));
-    } catch(e) { _writeFail(e); }
-  }
-
-  // Append-only write for the high-value arrays: arrayUnion adds the new
-  // records without rewriting the array, so concurrent saves cannot clobber
-  // each other and a stale late-landing write can only ADD its own records.
+  // Append-only write for the high-value arrays: adds the new records without
+  // rewriting the array, so concurrent saves cannot clobber each other.
   // Journalled in the WAL until the server confirms (walId reused on replay).
   async function _appendArray(field, items, walId) {
     if (walId === undefined) walId = _walAdd(field, items);
-    if (!_db) { _noDbFail(); return; }
-    try {
-      const { doc, updateDoc, arrayUnion } = await import(FS_URL);
-      const target = (_movementsSplit && field === 'movements') ? doc(_db, 'inventory', 'movements') : doc(_db, 'inventory', 'main');
-      await _guardedWrite(
-        () => updateDoc(target, { [field]: arrayUnion(...items) }),
-        () => _walRemove(walId),
-        true
-      );
-      if (_movementsSplit && field === 'movements') {
-        const n = JSON.stringify(_data.movements).length;
-        if (n > 850000) console.warn('[DB] movements ledger doc is ~' + Math.round(n / 1024) + 'KB — approaching the 1MB per-document limit; it will need chunking.');
-      }
-    } catch(e) { _writeFail(e, true); }
+    if (!_connected) { _noDbFail(); return; }
+    return _guardedWrite('/api/data/op', 'POST', { op: 'append', field, items }, () => _walRemove(walId), true);
   }
 
-  // Full-document overwrite — ONLY for explicit whole-dataset restore.
-  async function _persistFull() {
-    if (!_db) { _noDbFail(); return; }
-    try {
-      const { doc, setDoc } = await import(FS_URL);
-      await _guardedWrite(() => setDoc(doc(_db, 'inventory', 'main'), _mainDocData()));
-    } catch(e) { _writeFail(e); }
+  // One audit record saved or deleted on its own
+  function _saveAuditDoc(record) {
+    if (!_connected) { _noDbFail(); return; }
+    return _guardedWrite('/api/data/op', 'POST', { op: 'upsert', field: 'auditRecords', record });
+  }
+  function _deleteAuditDoc(id) {
+    if (!_connected) { _noDbFail(); return; }
+    return _guardedWrite('/api/data/op', 'POST', { op: 'remove', field: 'auditRecords', id });
   }
 
   function _save() { return _persist(SAVE_FIELDS); }
 
-  // ── Save-status banners (self-contained; no dependency on ui.js) ─────────
+  // ── Save-status banner (self-contained; no dependency on ui.js) ──────────
   function _esc(s) { return String(s).replace(/[&<>]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;' }[c])); }
   function _saveBanner(html) {
     if (typeof document === 'undefined') return;
@@ -430,44 +269,6 @@ const DB = (() => {
   function _clearSaveBanner() {
     const el = document.getElementById('db-save-error');
     if (el) el.remove();
-  }
-  function _sizeBanner(len) {
-    if (typeof document === 'undefined') return;
-    const kb = Math.round(len / 1024);
-    const byField = Object.entries(_mainDocData()).map(([k, v]) => [k, JSON.stringify(v).length]).sort((a, b) => b[1] - a[1]);
-    console.warn('[DB] inventory document is ~' + kb + 'KB — approaching the Firestore 1MB per-document limit. Size by field:',
-      Object.fromEntries(byField.map(([k, n]) => [k, Math.round(n / 1024) + 'KB'])));
-    const top = byField.slice(0, 3).map(([k, n]) => k + ' ' + Math.round(n / 1024) + 'KB').join(' · ');
-    let el = document.getElementById('db-size-warn');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'db-size-warn';
-      el.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;background:#8A5200;color:#fff;padding:8px 18px;font:13px/1.4 system-ui,-apple-system,sans-serif;text-align:center;';
-      document.body.appendChild(el);
-    }
-    const fullySplit = _auditsSplit && _movementsSplit;
-    const canSplit = !fullySplit && typeof Auth !== 'undefined' && Auth.isAdmin && Auth.isAdmin();
-    el.innerHTML = '⚠️ Inventory database is ~' + kb + 'KB of the 1024KB per-document limit (' + _esc(top) + '). '
-      + (canSplit
-          ? '<button id="db-split-btn" style="margin-left:10px;padding:3px 12px;border:1px solid #fff;border-radius:5px;background:transparent;color:#fff;font:inherit;font-weight:700;cursor:pointer;">Split the database now</button>'
-          : (fullySplit ? 'Storage is already split — tell the admin.' : 'Approaching capacity — tell the admin to split the data before it stops saving.'));
-    const btn = document.getElementById('db-split-btn');
-    if (btn) btn.onclick = async () => {
-      if (!confirm('Split the database now?\n\nMovements and count history move to their own storage. Make sure the updated HubSpot sync function has been deployed first, and ask everyone to refresh the app afterwards.')) return;
-      btn.disabled = true; btn.textContent = 'Splitting…';
-      try {
-        const res = await splitStorage();
-        const sz = _mainSize();
-        if (sz > 850000) { _sizeBanner(sz); }
-        else {
-          el.innerHTML = '✅ Moved ' + res.movements + ' movements + ' + res.audits + ' count record(s) to their own storage. Main database is now ~' + Math.round(sz / 1024) + 'KB. Ask everyone to refresh the app.';
-          setTimeout(() => el.remove(), 15000);
-        }
-      } catch(e) {
-        btn.disabled = false; btn.textContent = 'Split the database now';
-        alert('Split failed: ' + (e && (e.message || e.code) || e));
-      }
-    };
   }
 
   function onReady(fn)          { if (_ready) fn(); else _onReadyCallbacks.push(fn); }
@@ -791,17 +592,9 @@ const DB = (() => {
   function importJSON(str) {
     const p=JSON.parse(str); if(!Array.isArray(p.movements)) throw new Error('Invalid format');
     _data={shipments:[],serialCosts:{},purchaseOrders:{},hubspotCompanyMap:{},...p};
-    delete _data.auditsSplit; delete _data.movementsSplit; // storage-layout flags, not data — _mainDocData() re-adds them when split
-    if (_auditsSplit && (_data.auditRecords||[]).length) {
-      // Restore audit records into the collection (overwrites same ids; extra docs not in the backup are left alone)
-      _writeAuditDocs(_data.auditRecords).catch(e => _writeFail(e));
-    }
-    if (_movementsSplit) {
-      import(FS_URL).then(({ doc, setDoc }) =>
-        _guardedWrite(() => setDoc(doc(_db, 'inventory', 'movements'), { movements: _data.movements || [] }))
-      ).catch(e => _writeFail(e));
-    }
-    _persistFull();
+    delete _data.auditsSplit; delete _data.movementsSplit; // Firestore storage-layout flags, not data
+    if (!_connected) { _noDbFail(); return; }
+    return _guardedWrite('/api/data', 'PUT', { data: _data });
   }
 
   // ── Purchase Orders ────────────────────────────────────────────────────
@@ -841,9 +634,9 @@ const DB = (() => {
   function getCustomSuppliers() { return _data.customSuppliers || []; }
   function getCustomLocations() { return _data.customLocations || []; }
 
-  function addAuditRecord(record)  { if(!_data.auditRecords) _data.auditRecords=[]; _data.auditRecords.push(record); if (_auditsSplit) _saveAuditDoc(record); else _save(); }
-  function saveAuditRecord(record) { if (!record || record.id == null) return; if (_auditsSplit) _saveAuditDoc(record); else _save(); }
-  function deleteAuditRecord(id)   { _data.auditRecords = (_data.auditRecords||[]).filter(r => String(r.id) !== String(id)); if (_auditsSplit) _deleteAuditDoc(id); else _save(); }
+  function addAuditRecord(record)  { if(!_data.auditRecords) _data.auditRecords=[]; _data.auditRecords.push(record); _saveAuditDoc(record); }
+  function saveAuditRecord(record) { if (!record || record.id == null) return; _saveAuditDoc(record); }
+  function deleteAuditRecord(id)   { _data.auditRecords = (_data.auditRecords||[]).filter(r => String(r.id) !== String(id)); _deleteAuditDoc(id); }
   function getAuditRecords()       { return _data.auditRecords || []; }
 
   // Paused audits — map keyed by user email, supports multiple concurrent users
@@ -891,25 +684,15 @@ const DB = (() => {
   }
 
 
-  // ── Document Uploads (Firebase Storage) ─────────────────────────────
-  let _storage = null;
-  async function _getStorage() {
-    if (_storage) return _storage;
-    const { getStorage } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js');
-    const { getApps } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
-    _storage = getStorage(getApps()[0]);
-    return _storage;
-  }
-
+  // ── Document uploads (stored in Postgres, served at /files/<token>/<name>) ──
   async function uploadDocument(entityType, entityId, file) {
-    const { ref, uploadBytes, getDownloadURL } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js');
-    const storage = await _getStorage();
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const path = `documents/${entityType}-${entityId}/${Date.now()}_${safeName}`;
-    const storageRef = ref(storage, path);
-    const snap = await uploadBytes(storageRef, file);
-    const url = await getDownloadURL(snap.ref);
-    return { name: file.name, url, size: file.size, path, uploadedAt: new Date().toISOString() };
+    const q = new URLSearchParams({ folder: `${entityType}-${entityId}`.replace(/[^\w-]/g, '_'), name: file.name });
+    const res = await Auth.api('/api/documents?' + q, {
+      method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    });
+    const meta = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(meta.error || ('Upload failed (' + res.status + ')'));
+    return meta;
   }
 
   function addDocumentToShipment(id, docMeta) {
@@ -940,7 +723,7 @@ const DB = (() => {
   }
 
   init();
-  return { onReady, getData, save:_save, addMovement, addMovements, setThreshold, getThreshold, addShipment, updateShipment, removeShipment, addTransfer, updateTransfer, getTransfers, setSerialCost, getSerialCost, setProductCost, setHubspotCompanyId, getHubspotCompanyId, getHubspotCompanyMap, setHubspotIgnored, isHubspotIgnored, getHubspotIgnored, setDeviceLocation, getDeviceLocation, getDeviceLocationMap, setForecastSetting, getForecastSettings, deleteSerial, deleteSerials, renameSerial, editSerialProperties, renameLocation, updateSerialCondition, updateSerialConditions, getSerialCondition, savePO, getPO, getAllPOs, getPONumbers, getPOUnitCost, setSerialPO, getSerialPO, getSerialEvents, addCustomSupplier, addCustomLocation, getCustomSuppliers, getCustomLocations, addOrder, updateOrder, removeOrder, getOrders, addSupplier, updateSupplier, removeSupplier, getSupplierRecords, addProductRecord, updateProductRecord, removeProductRecord, getProductRecords, addAuditRecord, saveAuditRecord, deleteAuditRecord, splitStorage, getAuditRecords, setPendingUser, getPendingUser, removePendingUser, addPendingDeployment, getPendingDeployments, removePendingDeployment, updatePendingDeployment, addRfq, getRfqs, updateRfq, savePausedAudit, getPausedAudit, getAllPausedAudits, clearPausedAudit, exportJSON, importJSON, uploadDocument, addDocumentToShipment, removeDocumentFromShipment, addDocumentToOrder };
+  return { onReady, getData, save:_save, addMovement, addMovements, setThreshold, getThreshold, addShipment, updateShipment, removeShipment, addTransfer, updateTransfer, getTransfers, setSerialCost, getSerialCost, setProductCost, setHubspotCompanyId, getHubspotCompanyId, getHubspotCompanyMap, setHubspotIgnored, isHubspotIgnored, getHubspotIgnored, setDeviceLocation, getDeviceLocation, getDeviceLocationMap, setForecastSetting, getForecastSettings, deleteSerial, deleteSerials, renameSerial, editSerialProperties, renameLocation, updateSerialCondition, updateSerialConditions, getSerialCondition, savePO, getPO, getAllPOs, getPONumbers, getPOUnitCost, setSerialPO, getSerialPO, getSerialEvents, addCustomSupplier, addCustomLocation, getCustomSuppliers, getCustomLocations, addOrder, updateOrder, removeOrder, getOrders, addSupplier, updateSupplier, removeSupplier, getSupplierRecords, addProductRecord, updateProductRecord, removeProductRecord, getProductRecords, addAuditRecord, saveAuditRecord, deleteAuditRecord, getAuditRecords, setPendingUser, getPendingUser, removePendingUser, addPendingDeployment, getPendingDeployments, removePendingDeployment, updatePendingDeployment, addRfq, getRfqs, updateRfq, savePausedAudit, getPausedAudit, getAllPausedAudits, clearPausedAudit, exportJSON, importJSON, uploadDocument, addDocumentToShipment, removeDocumentFromShipment, addDocumentToOrder };
 })();
 
 let _currentView = 'dashboard';

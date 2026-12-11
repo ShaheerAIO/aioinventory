@@ -1,152 +1,173 @@
 /**
- * auth.js — AIO Inventory user authentication & role management
- * Sign-in is Microsoft Entra ID (via the Firebase Auth "microsoft.com" OAuth
- * provider). Roles live in the Firestore `users/<uid>` doc: { name, email, role }.
+ * auth.js — AIO Inventory sign-in & roles (AWS)
  *
- * Email/password still exists for ONE break-glass admin account, reachable only
- * from the unlisted ?signin=fallback URL — see ENTRA-SETUP.md.
+ * Sign-in is Microsoft Entra ID through Amazon Cognito: the browser is sent to
+ * Cognito's sign-in page with Entra as the identity provider (authorization code
+ * + PKCE, no client secret), and comes back here with a code that is swapped for
+ * tokens. Every call to the server carries the Cognito ID token; the server
+ * checks it and decides what the caller may do (server/rules.js).
+ *
+ * Roles live in Postgres (users table): { name, email, role, perms? }. The server
+ * creates or joins your profile on first sign-in (GET /api/me).
+ *
+ * The one break-glass account is a plain Cognito user, signed in from the
+ * unlisted ?signin=fallback URL — see AWS-SETUP.md.
+ *
+ * Local development (server AUTH_MODE=dev) skips Cognito: you type an email.
  */
-
-// ── Entra tenant ─────────────────────────────────────────────────────────
-// The AIO Entra (Azure AD) tenant/directory ID. Restricts the Microsoft sign-in
-// to accounts in this tenant. See ENTRA-SETUP.md step 1 for where to find it.
-const ENTRA_TENANT_ID = 'e951f5b3-da6a-4b3d-9f40-993a88995573';
-
 const Auth = (() => {
 
-  let _currentUser  = null;  // Firebase Auth user
-  let _userProfile  = null;  // Firestore user doc { name, email, role }
+  const TOKENS_KEY = 'aio_auth_v1';
+  const PKCE_KEY   = 'aio_pkce_v1';
+
+  let _cfg          = null;
+  let _currentUser  = null;  // { uid, email, displayName }
+  let _userProfile  = null;  // { name, email, role, perms? }
   let _onAuthReady  = [];
   let _authReady    = false;
-  let _redirectError = null;  // a failed redirect never reaches onAuthStateChanged
+  let _redirectError = null;
 
-  const FB_CONFIG = ENV.firebase;
+  // ── Tokens ──────────────────────────────────────────────────────────────
+  const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const randomStr = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
+  function _claims(jwt) {
+    try { return JSON.parse(decodeURIComponent(escape(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))))); }
+    catch(_) { return {}; }
+  }
+  function _readTokens()   { try { return JSON.parse(localStorage.getItem(TOKENS_KEY)) || null; } catch(_) { return null; } }
+  function _saveTokens(t)  { try { localStorage.setItem(TOKENS_KEY, JSON.stringify(t)); } catch(_) {} }
+  function _clearTokens()  { try { localStorage.removeItem(TOKENS_KEY); } catch(_) {} }
+
+  async function _tokenRequest(params) {
+    const res = await fetch(`https://${_cfg.cognito.domain}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: _cfg.cognito.clientId, ...params }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(body.error_description || body.error || 'Sign-in failed'); e.code = body.error || 'token-' + res.status; throw e; }
+    return body;
+  }
+
+  let _refreshing = null;
+  // A current ID token, refreshed when it has under five minutes left; null when signed out
+  async function getIdToken() {
+    const t = _readTokens();
+    if (!t) return null;
+    if (_cfg.authMode === 'dev' || (t.exp - Date.now()) > 5 * 60 * 1000) return t.idToken;
+    if (!t.refreshToken) return null;
+    if (!_refreshing) {
+      _refreshing = _tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken })
+        .then(r => { const n = { ...t, idToken: r.id_token, exp: _claims(r.id_token).exp * 1000 }; _saveTokens(n); return n.idToken; })
+        .catch(e => { if (e.code === 'invalid_grant') _clearTokens(); return null; })
+        .finally(() => { _refreshing = null; });
+    }
+    return _refreshing;
+  }
+
+  // fetch() against our own server with the ID token attached
+  async function api(path, opts = {}) {
+    const token = await getIdToken();
+    const headers = { ...(opts.headers || {}), Authorization: 'Bearer ' + token };
+    let body = opts.body;
+    if (body !== undefined && !(body instanceof Blob) && !(body instanceof ArrayBuffer) && typeof body !== 'string') {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+    return fetch(path, { ...opts, headers, body });
+  }
+  async function apiJSON(path, opts) {
+    const res = await api(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(data.error || ('Server error ' + res.status)); e.status = res.status; throw e; }
+    return data;
+  }
 
   // ── Initialise ──────────────────────────────────────────────────────────
   async function init() {
-    const { getAuth, onAuthStateChanged, signOut: fbSignOut, getRedirectResult } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-    const fs = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    const { initializeApp, getApps } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
-
-    const app  = getApps().length ? getApps()[0] : initializeApp(FB_CONFIG);
-    const auth = getAuth(app);
-    const db   = fs.getFirestore(app);
-
-    // If we came back from the redirect fallback and it failed, this is the only
-    // place the error surfaces — onAuthStateChanged just reports "signed out".
-    try { await getRedirectResult(auth); } catch(e) { _redirectError = e; }
-
-    onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        _currentUser = user;
-        let revoked = false;
-        try {
-          const res = await _resolveProfile(db, fs, user);
-          if (res.revoked) revoked = true; else _userProfile = res.profile;
-        } catch(e) {
-          // Never lock someone out on an unexpected error — degrade to view only
-          _userProfile = { name: user.displayName || user.email, email: user.email, role: 'view' };
-        }
-        if (revoked) {
-          // Access removed by an admin — bounce straight back to the login screen
-          _currentUser = null;
-          _userProfile = null;
-          await fbSignOut(auth);
-          return;
-        }
-        _authReady = true;
-        _onAuthReady.forEach(fn => fn(true));
-        _onAuthReady = [];
-      } else {
-        _currentUser = null;
-        _userProfile = null;
-        _authReady   = true;
-        _onAuthReady.forEach(fn => fn(false));
-        _onAuthReady = [];
-      }
-    });
-  }
-
-  // ── Work out which profile this signed-in user gets ──────────────────────
-  // 1. users/<uid> already exists           → use it
-  // 2. a legacy profile with the same email → lazily join it onto this uid
-  // 3. an admin pre-assigned a role by email → use that role
-  // 4. otherwise                            → brand new view-only account
-  async function _resolveProfile(db, fs, user) {
-    const ref  = fs.doc(db, 'users', user.uid);
-    const snap = await fs.getDoc(ref);
-
-    if (snap.exists()) {
-      const data = snap.data();
-      if (data.deleted) return { revoked: true };
-      return { profile: data };
-    }
-
-    const email     = user.email || '';
-    const fallback  = user.displayName || email;
-    const now       = new Date().toISOString();
-
-    const legacy = await _findProfileByEmail(db, fs, email, user.uid);
-    if (legacy) {
-      if (legacy.deleted) return { revoked: true };
-      const profile = {
-        name:      legacy.name || fallback,
-        email,
-        role:      legacy.role || 'view',
-        createdAt: legacy.createdAt || now,
-        joinedFrom: legacy.id,
-        joinedAt:  now,
-      };
-      await _writeProfile(fs, ref, profile);
-      // Retire the old doc so the user isn't listed twice
-      try { await fs.updateDoc(fs.doc(db, 'users', legacy.id), { migratedTo: user.uid, migratedAt: now }); } catch(_) {}
-      return { profile };
-    }
-
-    const pending = await _pendingFor(email);
-    if (pending) {
-      const profile = { name: pending.name || fallback, email, role: pending.role || 'view', createdAt: now };
-      await _writeProfile(fs, ref, profile);
-      if (typeof DB !== 'undefined') DB.removePendingUser(email);
-      return { profile };
-    }
-
-    const profile = { name: fallback, email, role: 'view', createdAt: now };
-    await _writeProfile(fs, ref, profile);
-    return { profile };
-  }
-
-  // Scan the users collection for a profile with this email under a different
-  // uid — a password-era account being joined to its Entra identity. If the
-  // rules don't allow listing users this returns null and the caller falls
-  // through to a view-only account for an admin to correct.
-  async function _findProfileByEmail(db, fs, email, uid) {
-    if (!email) return null;
-    const want = email.toLowerCase();
     try {
-      const snap = await fs.getDocs(fs.collection(db, 'users'));
-      const hit  = snap.docs.find(d =>
-        d.id !== uid &&
-        !d.data().migratedTo &&
-        String(d.data().email || '').toLowerCase() === want);
-      return hit ? { id: hit.id, ...hit.data() } : null;
+      _cfg = await ENV.config();
+      await _finishRedirect();
     } catch(e) {
-      return null;
+      _redirectError = e;
     }
+
+    let signedIn = false;
+    if (_cfg && await getIdToken()) {
+      try {
+        const res = await api('/api/me');
+        if (res.ok) {
+          const me = await res.json();
+          _currentUser = { uid: me.uid, email: me.email, displayName: me.profile.name };
+          _userProfile = me.profile;
+          signedIn = true;
+        } else if (res.status === 403) {
+          // Access removed by an admin — back to the login screen
+          _clearTokens();
+        } else if (res.status === 401) {
+          _clearTokens();
+        } else {
+          throw new Error('Server error ' + res.status);
+        }
+      } catch(e) {
+        // Never lock someone out on an unexpected error — degrade to view only
+        const c = _claims(_readTokens()?.idToken || '');
+        _currentUser = { uid: c.sub || '', email: c.email || '', displayName: c.name || c.email || '' };
+        _userProfile = { name: c.name || c.email || '', email: c.email || '', role: 'view' };
+        signedIn = !!c.email;
+      }
+    }
+    _authReady = true;
+    _onAuthReady.forEach(fn => fn(signedIn));
+    _onAuthReady = [];
   }
 
-  // Pre-assigned roles live in the main inventory doc, so wait for DB
-  function _pendingFor(email) {
-    return new Promise(resolve => {
-      if (typeof DB === 'undefined' || !email) return resolve(null);
-      DB.onReady(() => resolve(DB.getPendingUser(email)));
+  // Back from Cognito with ?code=…&state=… (or ?error=…): swap the code for tokens
+  async function _finishRedirect() {
+    const q = new URLSearchParams(location.search);
+    if (!q.has('code') && !q.has('error')) return;
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(PKCE_KEY)); } catch(_) {}
+    sessionStorage.removeItem(PKCE_KEY);
+    history.replaceState(null, '', location.pathname + ((saved && saved.hash) || ''));
+    if (q.has('error')) {
+      const e = new Error(q.get('error_description') || q.get('error'));
+      e.code = q.get('error');
+      throw e;
+    }
+    if (!saved || saved.state !== q.get('state')) {
+      const e = new Error('Sign-in did not match this browser tab — please try again.');
+      e.code = 'state-mismatch';
+      throw e;
+    }
+    const r = await _tokenRequest({
+      grant_type: 'authorization_code', code: q.get('code'),
+      redirect_uri: location.origin + '/', code_verifier: saved.verifier,
     });
+    _saveTokens({ idToken: r.id_token, refreshToken: r.refresh_token, exp: _claims(r.id_token).exp * 1000 });
   }
 
-  async function _writeProfile(fs, ref, profile) {
-    try { await fs.setDoc(ref, profile); } catch(_) {}  // in-memory profile still works
+  // Send the browser to Cognito. With an identity provider name it goes straight
+  // on to Microsoft; without one Cognito shows its own (break-glass) login.
+  async function _redirectToCognito(idp) {
+    const verifier = randomStr(), state = randomStr();
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    sessionStorage.setItem(PKCE_KEY, JSON.stringify({ verifier, state, hash: location.hash }));
+    const p = new URLSearchParams({
+      response_type: 'code', client_id: _cfg.cognito.clientId, redirect_uri: location.origin + '/',
+      scope: 'openid email profile', state, code_challenge: challenge, code_challenge_method: 'S256',
+    });
+    if (idp) p.set('identity_provider', idp);
+    location.assign(`https://${_cfg.cognito.domain}/oauth2/authorize?${p}`);
+    await new Promise(() => {});   // the page is leaving
+  }
+
+  function _devSignIn() {
+    const email = prompt('LOCAL sign-in — any email (no password; only works on a dev server):', localStorage.getItem('aio_dev_email') || '');
+    if (!email) { const e = new Error('Cancelled'); e.code = 'cancelled'; throw e; }
+    localStorage.setItem('aio_dev_email', email);
+    const token = 'dev:' + b64url(new TextEncoder().encode(JSON.stringify({ email, name: email.split('@')[0] })));
+    _saveTokens({ idToken: token, exp: Date.now() + 365 * 86400000 });
   }
 
   function onReady(fn) {
@@ -162,8 +183,8 @@ const Auth = (() => {
   function canEdit()    { return isAdmin() || _userProfile?.role === 'edit'; }
   function getName()    { return _userProfile?.name || _currentUser?.email || ''; }
 
-  // Super admin features a super admin can tick on for anyone (users/<uid>.perms).
-  // A super admin has them all. The server and firestore.rules check them too.
+  // Super admin features a super admin can tick on for anyone (users.perms).
+  // A super admin has them all. The server checks them too.
   const PERMS = {
     forecast:       { label: 'Forecast page',                 hint: 'Integrations → Forecast. Saving its settings needs Editor or higher.' },
     buddyAccess:    { label: 'Buddy Access page',             hint: 'Integrations → Buddy Access: add restaurants to a buddy, remove MFA.' },
@@ -172,117 +193,68 @@ const Auth = (() => {
   };
   function can(perm) { return isSuperAdmin() || _userProfile?.perms?.[perm] === true; }
 
-  // ── Microsoft Entra ID sign-in ──────────────────────────────────────────
-  // Safari never completes the popup handshake — the window opens, the account
-  // is picked, and the credential never reaches the opener, so the SDK reports
-  // auth/popup-closed-by-user. Send WebKit straight down the redirect path,
-  // which works because /__/auth is served from this origin (see vercel.json).
-  function prefersRedirect() {
-    const ua = navigator.userAgent;
-    const iOS    = /iP(hone|ad|od)/.test(ua) ||
-                   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const safari = /safari/i.test(ua) && !/chrome|chromium|crios|fxios|edg|android/i.test(ua);
-    return iOS || safari;
-  }
-
+  // ── Sign in / out ───────────────────────────────────────────────────────
   async function signInWithMicrosoft() {
-    const { getAuth, OAuthProvider, signInWithPopup, signInWithRedirect } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-
-    const provider = new OAuthProvider('microsoft.com');
-    provider.setCustomParameters({ tenant: ENTRA_TENANT_ID, prompt: 'select_account' });
-
-    if (prefersRedirect()) {
-      await signInWithRedirect(getAuth(), provider);
-      return;
-    }
-
-    try {
-      await signInWithPopup(getAuth(), provider);
-    } catch(e) {
-      // Managed browsers often block popups outright — fall back to a redirect
-      if (e.code === 'auth/popup-blocked' ||
-          e.code === 'auth/popup-closed-by-user' ||
-          e.code === 'auth/operation-not-supported-in-this-environment') {
-        await signInWithRedirect(getAuth(), provider);
-        return;
-      }
-      throw e;
-    }
+    if (!_cfg) _cfg = await ENV.config();
+    if (_cfg.authMode === 'dev') return _devSignIn();
+    return _redirectToCognito(_cfg.cognito.idpName);
   }
 
-  // Break-glass only — see ENTRA-SETUP.md
-  async function signIn(email, password) {
-    const { getAuth, signInWithEmailAndPassword } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-    await signInWithEmailAndPassword(getAuth(), email, password);
+  // Break-glass only — Cognito's own username/password page (see AWS-SETUP.md)
+  async function signInBreakGlass() {
+    if (!_cfg) _cfg = await ENV.config();
+    if (_cfg.authMode === 'dev') return _devSignIn();
+    return _redirectToCognito(null);
   }
 
   async function signOut() {
-    const { getAuth, signOut: fbSignOut } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
-    await fbSignOut(getAuth());
+    _clearTokens();
+    if (_cfg && _cfg.authMode !== 'dev') {
+      const p = new URLSearchParams({ client_id: _cfg.cognito.clientId, logout_uri: location.origin + '/' });
+      location.assign(`https://${_cfg.cognito.domain}/logout?${p}`);
+      return;
+    }
     window.location.reload();
   }
 
-  return { init, onReady, getUser, getProfile, isSuperAdmin, isAdmin, canEdit, can, PERMS, getName, getRedirectError, signInWithMicrosoft, signIn, signOut };
+  return { init, onReady, getUser, getProfile, getIdToken, api, apiJSON, isSuperAdmin, isAdmin, canEdit, can, PERMS, getName, getRedirectError, signInWithMicrosoft, signInBreakGlass, signOut };
 })();
 
-// ── User Management (admin only) ──────────────────────────────────────────
+// ── User Management (admin only — the server enforces who may change what) ──
 const UserManager = (() => {
 
   async function listUsers() {
-    const { getFirestore, collection, getDocs } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    const db = getFirestore();
-    const snap = await getDocs(collection(db, 'users'));
-    return snap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter(u => !u.migratedTo);   // superseded by the user's Entra profile
+    return (await Auth.apiJSON('/api/users')).users;   // migrated (superseded) profiles already left out
   }
 
-  async function updateUserRole(uid, role) {
-    const { getFirestore, doc, updateDoc } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    await updateDoc(doc(getFirestore(), 'users', uid), { role });
+  async function getUser(uid) {
+    try { return await Auth.apiJSON('/api/users/' + encodeURIComponent(uid)); } catch(_) { return {}; }
   }
+
+  const _patch = (uid, changes) => Auth.apiJSON('/api/users/' + encodeURIComponent(uid), { method: 'PATCH', body: changes });
+
+  async function updateUserRole(uid, role) { await _patch(uid, { role }); }
 
   async function deleteUser(uid) {
-    // Soft-delete: the profile stays so the same person signing in again with
-    // Entra is refused rather than silently handed a fresh view-only account.
-    const { getFirestore, doc, updateDoc } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    await updateDoc(doc(getFirestore(), 'users', uid), {
-      deleted: true,
-      deletedAt: new Date().toISOString(),
-    });
+    // Soft-delete: the profile stays so the same person signing in again is
+    // refused rather than silently handed a fresh view-only account.
+    await _patch(uid, { deleted: true, deletedAt: new Date().toISOString() });
   }
 
   async function reactivateUser(uid, name, role) {
-    const { getFirestore, doc, updateDoc } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    await updateDoc(doc(getFirestore(), 'users', uid), {
-      name, role,
-      deleted: false,
-      deletedAt: null,
-      reactivatedAt: new Date().toISOString(),
-    });
+    await _patch(uid, { name, role, deleted: false, deletedAt: null, reactivatedAt: new Date().toISOString() });
   }
 
-  // perms: { forecast: true, ... } — super admin only (firestore.rules)
-  async function updateUserPerms(uid, perms) {
-    const { getFirestore, doc, updateDoc } =
-      await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    await updateDoc(doc(getFirestore(), 'users', uid), { perms });
-  }
+  // perms: { forecast: true, ... } — super admin only (server/rules.js)
+  async function updateUserPerms(uid, perms) { await _patch(uid, { perms }); }
 
   function addPendingUser(email, name, role) {
-    // Stored in DB (inventory/main). On their first Entra sign-in this is what
-    // gives them a role other than view-only.
+    // Stored in the inventory data. On their first sign-in this is what gives
+    // them a role other than view-only.
     DB.setPendingUser(email, name, role);
   }
 
-  return { listUsers, addPendingUser, updateUserRole, updateUserPerms, deleteUser, reactivateUser };
+  return { listUsers, getUser, addPendingUser, updateUserRole, updateUserPerms, deleteUser, reactivateUser };
 })();
 
 // Start auth immediately
