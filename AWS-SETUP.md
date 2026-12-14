@@ -36,26 +36,43 @@ Firebase and AWS share one copy of that code while both are live.
 
 ## Asks for the AIO tech team
 
-1. **DNS:** a record `inventory.internal.dev.aioapp.com` → `aio-internal-alb`
-   (same as the other `*.internal.dev.aioapp.com` services).
-2. **Cognito user pool** for the inventory app (a new pool, not the dashboard's):
-   - Identity provider: OIDC, name `AIOEntra`, issuer
-     `https://login.microsoftonline.com/e951f5b3-da6a-4b3d-9f40-993a88995573/v2.0`,
-     scopes `openid email profile`, attribute mapping `email → email`, `name → name`.
-     Client id/secret come from the Entra app registration (below).
-   - **Self sign-up off.** The only non-Entra user is the break-glass admin, created by hand.
-   - A managed login (hosted UI) domain.
-   - App client: **public, no client secret**, authorization code grant with PKCE, scopes
-     `openid email profile`, identity providers `AIOEntra` + `Cognito user pool` (break-glass).
-     Callback and sign-out URLs: `https://inventory.internal.dev.aioapp.com/` and `http://localhost:8090/`.
-   - Send back: user pool id, app client id, the hosted UI domain.
-3. Only if the first deploy shows it's needed: the task execution role
-   `aio-internal-20231206130627790900000001` must be able to read secrets `aio-inventory/*`.
+### 1. DNS record
 
-## Entra app registration
+`inventory.internal.dev.aioapp.com` → `aio-internal-alb`, the same as the other
+`*.internal.dev.aioapp.com` services. The existing wildcard certificate already covers it.
 
-In the existing app registration (see `ENTRA-SETUP.md`), add a **Web** redirect URI
-`https://<cognito-domain>/oauth2/idpresponse` and create a client secret for Cognito to use.
+### 2. Cognito user pool
+
+A new pool for the inventory app, separate from the dashboard's, with sign-in through
+Microsoft Entra:
+
+- **Identity provider:** OIDC, named `AIOEntra`
+  - Issuer: `https://login.microsoftonline.com/e951f5b3-da6a-4b3d-9f40-993a88995573/v2.0`
+  - Scopes: `openid email profile`
+  - Attribute mapping: `email → email`, `name → name`
+  - Client ID and secret: from the Entra app registration (see the order below).
+- **Self sign-up off.** The only other user is one break-glass admin account, created by hand.
+- **A managed login (hosted UI) domain**
+- **App client:** public (no client secret), authorization code grant with PKCE
+  - Scopes: `openid email profile`
+  - Identity providers: `AIOEntra` and Cognito user pool (for the break-glass account)
+  - Callback and sign-out URLs: `https://inventory.internal.dev.aioapp.com/` and `http://localhost:8090/`
+- **Send back:** the user pool ID, the app client ID and the hosted UI domain.
+
+Alternative: give IAM user `shaheer_hasnain` Cognito access limited to pools named
+`aio-inventory-*` (and Route 53 for the one record), and do both from this doc.
+
+### Order of steps
+
+1. The admin creates the pool and its hosted UI domain.
+2. In the Entra app registration (see `ENTRA-SETUP.md`), add a **Web** redirect URI
+   `https://<pool domain>/oauth2/idpresponse` and create a client secret for Cognito.
+3. Send the Entra client ID and secret to the admin through a secure channel (not plain
+   chat); they finish the `AIOEntra` identity provider and the app client.
+4. With the pool ID, client ID and domain back, switch sign-in on: in a new revision of
+   task definition `aio-inventory`, remove `AUTH_MODE=off` and set `COGNITO_USER_POOL_ID`,
+   `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN` (the domain without `https://`),
+   `COGNITO_IDP_NAME=AIOEntra` and `BREAKGLASS_USERNAME`; then update the service.
 
 ## Deploying
 
