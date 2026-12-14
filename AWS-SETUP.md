@@ -50,7 +50,7 @@ Microsoft Entra:
   - Issuer: `https://login.microsoftonline.com/e951f5b3-da6a-4b3d-9f40-993a88995573/v2.0`
   - Scopes: `openid email profile`
   - Attribute mapping: `email → email`, `name → name`
-  - Client ID and secret: from the Entra app registration (see the order below).
+  - Client ID and secret: provided by Shaheer (who manages the Entra app registration).
 - **Self sign-up off.** The only other user is one break-glass admin account, created by hand.
 - **A managed login (hosted UI) domain**
 - **App client:** public (no client secret), authorization code grant with PKCE
@@ -64,12 +64,8 @@ Alternative: give IAM user `shaheer_hasnain` Cognito access limited to pools nam
 
 ### Order of steps
 
-1. The admin creates the pool and its hosted UI domain.
-2. In the Entra app registration (see `ENTRA-SETUP.md`), add a **Web** redirect URI
-   `https://<pool domain>/oauth2/idpresponse` and create a client secret for Cognito.
-3. Send the Entra client ID and secret to the admin through a secure channel (not plain
-   chat); they finish the `AIOEntra` identity provider and the app client.
-4. With the pool ID, client ID and domain back, switch sign-in on: in a new revision of
+1. The admin creates the pool, the `AIOEntra` identity provider and the app client.
+2. With the pool ID, client ID and domain back, switch sign-in on: in a new revision of
    task definition `aio-inventory`, remove `AUTH_MODE=off` and set `COGNITO_USER_POOL_ID`,
    `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN` (the domain without `https://`),
    `COGNITO_IDP_NAME=AIOEntra` and `BREAKGLASS_USERNAME`; then update the service.
