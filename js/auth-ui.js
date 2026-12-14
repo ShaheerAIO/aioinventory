@@ -55,6 +55,8 @@ const AuthUI = (() => {
           'Sign-in took too long or was already used. Please try again.',
         'cancelled':
           'Sign-in was cancelled.',
+        'sign-in-off':
+          'Sign-in is not switched on for this server yet.',
       };
       const msg = known[code] || 'Sign in failed. Please try again, or contact an administrator if this continues.';
       return `${msg} (${code})`;

@@ -104,6 +104,8 @@ function fakeDb(users, pendingUsers) {
   threw = null;
   try { createAuth({}); } catch (e) { threw = e.message; }
   eq('Cognito settings are required outside dev', /COGNITO_USER_POOL_ID/.test(threw || ''), true);
+  const off = createAuth({ AUTH_MODE: 'off', NODE_ENV: 'production' });
+  eq('off mode starts without Cognito and lets nobody in', [off.mode, await off.verify('dev:' + Buffer.from('{"email":"a@x"}').toString('base64url'))], ['off', null]);
   const dev = createAuth({ AUTH_MODE: 'dev' });
   const devTok = 'dev:' + Buffer.from(JSON.stringify({ email: 'Dev@X', name: 'Dev' })).toString('base64url');
   eq('dev token → identity', await dev.verify(devTok), { uid: 'dev-dev@x', email: 'Dev@X', name: 'Dev' });

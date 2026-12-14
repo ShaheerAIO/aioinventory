@@ -194,8 +194,13 @@ const Auth = (() => {
   function can(perm) { return isSuperAdmin() || _userProfile?.perms?.[perm] === true; }
 
   // ── Sign in / out ───────────────────────────────────────────────────────
+  function _offCheck() {
+    if (_cfg.authMode === 'off') { const e = new Error('Sign-in is not set up on this server yet.'); e.code = 'sign-in-off'; throw e; }
+  }
+
   async function signInWithMicrosoft() {
     if (!_cfg) _cfg = await ENV.config();
+    _offCheck();
     if (_cfg.authMode === 'dev') return _devSignIn();
     return _redirectToCognito(_cfg.cognito.idpName);
   }
@@ -203,13 +208,14 @@ const Auth = (() => {
   // Break-glass only — Cognito's own username/password page (see AWS-SETUP.md)
   async function signInBreakGlass() {
     if (!_cfg) _cfg = await ENV.config();
+    _offCheck();
     if (_cfg.authMode === 'dev') return _devSignIn();
     return _redirectToCognito(null);
   }
 
   async function signOut() {
     _clearTokens();
-    if (_cfg && _cfg.authMode !== 'dev') {
+    if (_cfg && _cfg.authMode === 'cognito') {
       const p = new URLSearchParams({ client_id: _cfg.cognito.clientId, logout_uri: location.origin + '/' });
       location.assign(`https://${_cfg.cognito.domain}/logout?${p}`);
       return;

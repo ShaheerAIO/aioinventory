@@ -8,13 +8,15 @@
  *
  * AUTH_MODE=dev accepts unsigned "dev:" tokens for local development. It refuses
  * to start when NODE_ENV=production.
+ * AUTH_MODE=off refuses everyone — for a deployment whose Cognito pool isn't ready.
  */
 function createAuth(env = process.env) {
-  const dev = env.AUTH_MODE === 'dev';
+  const mode = ['dev', 'off'].includes(env.AUTH_MODE) ? env.AUTH_MODE : 'cognito';
+  const dev = mode === 'dev';
   if (dev && env.NODE_ENV === 'production') throw new Error('AUTH_MODE=dev is not allowed with NODE_ENV=production');
 
   let verifier = null;
-  if (!dev) {
+  if (mode === 'cognito') {
     for (const k of ['COGNITO_USER_POOL_ID', 'COGNITO_CLIENT_ID', 'COGNITO_IDP_NAME']) {
       if (!env[k]) throw new Error(`${k} is not set`);
     }
@@ -24,7 +26,7 @@ function createAuth(env = process.env) {
 
   // { uid, email, name } or null
   async function verify(token) {
-    if (!token) return null;
+    if (!token || mode === 'off') return null;
     if (dev) {
       if (!token.startsWith('dev:')) return null;
       try {
@@ -49,7 +51,7 @@ function createAuth(env = process.env) {
     return m ? verify(m[1]) : null;
   }
 
-  return { dev, verify, fromRequest };
+  return { mode, dev, verify, fromRequest };
 }
 
 module.exports = { createAuth };

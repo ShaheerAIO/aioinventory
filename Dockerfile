@@ -4,6 +4,10 @@ FROM node:22-alpine
 ENV NODE_ENV=production
 WORKDIR /app
 
+# Amazon RDS certificate authorities, so the database connection is verified (DB_SSL_CA)
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+RUN chmod 644 /app/rds-ca.pem
+
 COPY server/package.json server/package-lock.json server/
 RUN cd server && npm ci --omit=dev
 COPY functions/package.json functions/package-lock.json functions/

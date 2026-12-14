@@ -4,10 +4,11 @@
  * that were Firebase Cloud Functions (under /fn/<name>).
  *
  * Environment:
- *   DATABASE_URL            Postgres connection string
+ *   DATABASE_URL            Postgres connection string, or the standard PGHOST/PGUSER/PGPASSWORD/PGDATABASE
+ *   DB_SSL_CA               path to a CA bundle: connect with TLS, verifying the server (RDS)
  *   PORT                    default 8080
  *   APP_ENV                 production | preview | local — anything but production shows a banner
- *   AUTH_MODE               cognito (default) | dev (local only)
+ *   AUTH_MODE               cognito (default) | dev (local only) | off (nobody can sign in yet)
  *   COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, COGNITO_DOMAIN, COGNITO_IDP_NAME, BREAKGLASS_USERNAME
  *   HUBSPOT_SYNC_ENABLED=1  run the nightly HubSpot sync here (leave off while Firebase still runs it)
  *   plus the functions' secrets: HUBSPOT_TOKEN, MANUAL_TRIGGER_KEY, METRICS_KEY, ANTHROPIC_API_KEY,
@@ -22,6 +23,13 @@ const R = require('./rules');
 const { loadFunctions } = require('./functions-shim');
 
 const ROOT = path.join(__dirname, '..');
+
+// Connection settings shared by the pool and the LISTEN connection
+function dbConfig(env) {
+  const cfg = env.DATABASE_URL ? { connectionString: env.DATABASE_URL } : {};   // else pg reads PGHOST etc.
+  if (env.DB_SSL_CA) cfg.ssl = { ca: require('fs').readFileSync(env.DB_SSL_CA, 'utf8'), rejectUnauthorized: true };
+  return cfg;
+}
 const MAX_UPLOAD = 25 * 1024 * 1024;
 
 function createApp({ store, auth, functions, env = process.env, events }) {
@@ -38,8 +46,8 @@ function createApp({ store, auth, functions, env = process.env, events }) {
   // Browser config — nothing secret
   app.get('/api/config', (req, res) => res.json({
     appEnv: env.APP_ENV || 'local',
-    authMode: auth.dev ? 'dev' : 'cognito',
-    cognito: auth.dev ? null : {
+    authMode: auth.mode,
+    cognito: auth.mode !== 'cognito' ? null : {
       domain: env.COGNITO_DOMAIN, clientId: env.COGNITO_CLIENT_ID, idpName: env.COGNITO_IDP_NAME,
     },
   }));
@@ -197,10 +205,10 @@ function createApp({ store, auth, functions, env = process.env, events }) {
 }
 
 // ── Live updates: one LISTEN connection, fanned out to every open browser ──
-function listen(databaseUrl, events) {
+function listen(cfg, events) {
   let client;
   const connect = async () => {
-    client = new Client({ connectionString: databaseUrl });
+    client = new Client(cfg);
     client.on('notification', m => events.forEach(send => send(m.payload)));
     client.on('error', e => { console.error('LISTEN connection lost:', e.message); setTimeout(connect, 3000); });
     try {
@@ -249,19 +257,19 @@ function scheduleNightly(pool, store, job) {
 
 async function main() {
   const env = process.env;
-  if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not set');
+  if (!env.DATABASE_URL && !env.PGHOST) throw new Error('DATABASE_URL or PGHOST is not set');
   const auth = createAuth(env);
-  const pool = new Pool({ connectionString: env.DATABASE_URL, max: 10 });
+  const pool = new Pool({ ...dbConfig(env), max: 10 });
   const store = createStore(pool);
   await store.init();
   const functions = loadFunctions(store, auth);
   const events = new Set();
-  listen(env.DATABASE_URL, events);
+  listen(dbConfig(env), events);
   if (env.HUBSPOT_SYNC_ENABLED === '1') scheduleNightly(pool, store, functions.hubspotNightlySync);
 
   const port = Number(env.PORT) || 8080;
   createApp({ store, auth, functions, env, events }).listen(port, () =>
-    console.log(`AIO Inventory on :${port} (${env.APP_ENV || 'local'}, auth ${auth.dev ? 'DEV' : 'cognito'})`));
+    console.log(`AIO Inventory on :${port} (${env.APP_ENV || 'local'}, auth ${auth.mode})`));
 }
 
 if (require.main === module) main().catch(e => { console.error(e); process.exit(1); });

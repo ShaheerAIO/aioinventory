@@ -1,7 +1,8 @@
 # AIO Inventory on AWS
 
-The `aws` branch runs the app on AWS instead of Vercel + Firebase. Both stay live
-side by side until the AWS copy is trusted; then Firebase and Vercel are retired.
+The `aws` branch runs the app on AWS instead of Vercel + Firebase. The AWS copy is
+stood up empty and checked; on the green light the latest Firebase data is copied
+across once, people move over, and Firebase and Vercel are retired.
 
 ## What runs where
 
@@ -9,15 +10,29 @@ side by side until the AWS copy is trusted; then Firebase and Vercel are retired
 |---|---|
 | Web app + data API + the former Cloud Functions | One container (`Dockerfile`, `server/`) as ECS service `aio-inventory` in cluster `aio-internal` (Fargate) |
 | HTTPS | Shared load balancer `aio-internal-alb`, host rule `inventory.internal.dev.aioapp.com`, existing `*.internal.dev.aioapp.com` certificate |
-| Database | RDS Postgres `aio-inventory-db` (`server/schema.sql`) |
+| Database | RDS Postgres 16 `aio-inventory-db` (db.t4g.micro, encrypted, data subnets, 7-day backups, deletion protection; `server/schema.sql`) |
 | Uploaded documents | Postgres table `documents`, served at `/files/<token>/<name>` |
 | Sign-in | Amazon Cognito user pool, Microsoft Entra (AIO tenant) as its identity provider |
-| Secrets | Secrets Manager `aio-inventory/*`, injected into the container as environment variables |
+| Secrets | Secrets Manager `aio-inventory/*` (`aio-inventory/db` = database login), injected into the container as environment variables |
 | Nightly HubSpot sync | A timer inside the container (`HUBSPOT_SYNC_ENABLED=1`, only after cutover) |
 | Live updates | Postgres `LISTEN/NOTIFY` → Server-Sent Events (`/api/events`), so changes show instantly |
 
 The server runs `functions/index.js` unchanged through `server/functions-shim.js`, so
 Firebase and AWS share one copy of that code while both are live.
+
+## What exists (created 2026-12-14, all tagged `Project=aio-inventory`)
+
+- Security groups `aio-inventory-svc` (sg-00b1464f8f22ddae1: 8080 from the ALB) and
+  `aio-inventory-db` (sg-02cc73ce49e0f1f8a: 5432 from the app only)
+- RDS `aio-inventory-db` + subnet group `aio-inventory` (data subnets);
+  login in Secrets Manager `aio-inventory/db`. Storage uses the default AWS key; the
+  RDS-managed password option needs KMS access, which this IAM user doesn't have.
+- ECR `aio-inventory`; log group `/ecs/aio-inventory` (90 days)
+- Target group `aio-inventory-tg` (health check `/healthz`); rule priority **300** on the
+  `aio-internal-alb` HTTPS listener for host `inventory.internal.dev.aioapp.com`
+- Task definition family `aio-inventory` (Fargate 0.25 vCPU / 512 MB, the cluster's
+  shared execution role) and service `aio-inventory` in `aio-internal`, 1 task, private
+  subnets, rollback on failed deploys
 
 ## Asks for the AIO tech team
 
@@ -53,8 +68,10 @@ docker push 962100273472.dkr.ecr.us-west-2.amazonaws.com/aio-inventory:<git sha>
 # 2. Register a task definition revision pointing at that tag; update the service
 ```
 
-The service's environment: `DATABASE_URL`, `APP_ENV` (`preview` during the parallel
-run, `production` after cutover), `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
+The service's environment: `PGHOST`, `PGDATABASE=inventory`, `PGUSER`, `PGPASSWORD`
+(from `aio-inventory/db`), `DB_SSL_CA=/app/rds-ca.pem`, `APP_ENV` (`preview` until
+cutover, then `production`), `AUTH_MODE=off` until the Cognito pool exists (nobody can
+sign in), then `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
 `COGNITO_DOMAIN`, `COGNITO_IDP_NAME=AIOEntra`, `BREAKGLASS_USERNAME`, and the
 functions' secrets `HUBSPOT_TOKEN`, `MANUAL_TRIGGER_KEY`, `METRICS_KEY`,
 `ANTHROPIC_API_KEY`, `AIO_DASHBOARD_USERNAME`, `AIO_DASHBOARD_PASSWORD`, `UNIFI_API_KEY`.
@@ -65,17 +82,18 @@ functions' secrets `HUBSPOT_TOKEN`, `MANUAL_TRIGGER_KEY`, `METRICS_KEY`,
 DATABASE_URL=postgres://… node server/scripts/import-firebase.js --project aio-inventory-b9b29 --replace
 ```
 
-Reads Firebase only (Google Application Default Credentials). Copies inventory data,
-users, the activity log and every uploaded file, then checks that the same stock
-figures come out of both. Re-run it as often as needed during the parallel run;
-`--replace` wipes the Postgres copy first.
+Run once, at cutover. Reads Firebase only (Google Application Default Credentials).
+Copies inventory data, users, the activity log and every uploaded file, then checks that
+the same stock figures come out of both. `--replace` wipes the Postgres copy first. The
+database is only reachable from inside the VPC, so run it from a one-off ECS task (same
+image, command `node server/scripts/import-firebase.js …`) or through a tunnel.
 
 People sign in to AWS with a new Cognito identity; the server joins it to their
 Firebase-era profile by email on first sign-in, keeping role and permissions.
 
 ## Cutover
 
-1. Announce a short freeze on the Vercel app; run the import with `--replace` one last time.
+1. Announce a short freeze on the Vercel app; run the import.
 2. Set `APP_ENV=production` and `HUBSPOT_SYNC_ENABLED=1` on the service.
 3. Point people at `https://inventory.internal.dev.aioapp.com`; redirect the Vercel URL there.
 4. Repoint the executive dashboard's `metrics` / `deployedByCompany` calls to `/fn/metrics`, `/fn/deployedByCompany`.
