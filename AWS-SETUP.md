@@ -47,7 +47,7 @@ Firebase and AWS share one copy of that code while both are live.
   from Firebase production's Secret Manager): HubSpot company search/docs, Forecast and
   Networking work. Deliberately absent until cutover: `MANUAL_TRIGGER_KEY` (so
   `hubspotSyncManual` refuses everything), `HUBSPOT_SYNC_ENABLED`, `AIO_DASHBOARD_*` (Map
-  Devices, churn, Buddy Access), `METRICS_KEY`, `ANTHROPIC_API_KEY` (PO import).
+  Devices, churn, Buddy Access), `METRICS_KEY`, `ANTHROPIC_API_KEY` (PO import), `MDM_API_KEY` (read-only key for the MDM team; generate with `openssl rand -hex 32`).
 - Data: a one-time copy of Firebase production loaded 2026-12-17 (import-firebase.js into a
   local scratch DB → S3 → one-off ECS task; stock fingerprint matched). Not kept in sync.
 
@@ -107,7 +107,8 @@ cutover, then `production`), `AUTH_MODE=off` until the Cognito pool exists (nobo
 sign in), then `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
 `COGNITO_DOMAIN`, `COGNITO_IDP_NAME=AIOEntra`, `BREAKGLASS_USERNAME`, and the
 functions' secrets `HUBSPOT_TOKEN`, `MANUAL_TRIGGER_KEY`, `METRICS_KEY`,
-`ANTHROPIC_API_KEY`, `AIO_DASHBOARD_USERNAME`, `AIO_DASHBOARD_PASSWORD`, `UNIFI_API_KEY`.
+`ANTHROPIC_API_KEY`, `AIO_DASHBOARD_USERNAME`, `AIO_DASHBOARD_PASSWORD`, `UNIFI_API_KEY`, and
+`MDM_API_KEY` (read-only key for the MDM team; generate with `openssl rand -hex 32`).
 
 ## Copying the data from Firebase
 

@@ -93,6 +93,7 @@ replaces Firebase Auth. See `AWS-SETUP.md`. Key points:
 - `Auth.getIdToken()` / `Auth.api()` / `Auth.apiJSON()` attach the Cognito ID token to server calls.
 - Local: `AUTH_MODE=dev` (email prompt, refused when `NODE_ENV=production`). Data copy:
   `server/scripts/import-firebase.js` (reads Firebase only, verifies stock figures match).
+- `/mdm/v1` (`server/mdm-api.js`): read-only API for the MDM team, `Authorization: Bearer $MDM_API_KEY`, fail closed; data from `computeSerialRecords` / `computeIncoming` in `functions/inventoryStats.js`.
 - Tests: `node test/aws-server.test.js` (set `TEST_DATABASE_URL` to an empty Postgres to include the store).
 
 ## Stage sandbox
@@ -122,6 +123,7 @@ node test/views.test.js           # every view has its section, every app.js id 
 node test/forecast.test.js        # hardware forecast: HubSpot filters + the formula
 node test/po-import.test.js       # PO import: request per file type, cleaning Claude's answer
 node test/rfq.test.js             # RFQ: forecast lines, numbering, first draft, who may approve/issue
+node test/mdm-api.test.js       # MDM API: serial records + incoming match js/inventory.js
 ```
 
 It loads `js/inventory.js` as text and evaluates it with a fake `DB` injected (the module is a

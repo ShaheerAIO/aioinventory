@@ -237,10 +237,238 @@ function computeMetrics({ data, movements, serialCosts }, fromMs, toMs) {
   };
 }
 
+// ── MDM API: per-serial records and incoming stock ──────────────────────────
+
+// IN movements written by churn / recall carry a label, not a supplier.
+const NOT_A_SUPPLIER = (s) => !s || s.startsWith('Churned: ') || s === 'Recalled from deployment';
+
+/**
+ * One record per serial known to inventory, for the MDM team.
+ *
+ * Mirrors js/inventory.js: getAllSerialRows (in stock, in-flight transfers,
+ * in-transit shipments), getTotalLossRows (in stock with condition fail-tl),
+ * getDeployedSerialRows and getRmaTlDispatchedRows (last dispatch OUT, not back
+ * in stock; rmaTlType is 'rma' or 'fail-tl', missing = 'rma').
+ *
+ * A serial can sit in more than one of those lists (they are built
+ * independently). Serial Lookup (getSerialInfo) resolves it from the serial's
+ * last movement, lets an in-flight transfer override that, and only looks at
+ * shipments when there are no movements at all. Here, first match wins:
+ *   1. in-flight transfer  — as getSerialInfo: the dispatch leg is an OUT, and
+ *                            getDeployedSerialRows can still list a recalled unit
+ *                            under its old customer while it is on the truck.
+ *   2. in stock            — the latest IN decides product/location when a serial
+ *                            sits in two buckets (getSerialInfo also uses it).
+ *   3. in-transit shipment — differs from getSerialInfo, which would say
+ *                            "dispatched": createShipment refuses stock and
+ *                            deployed serials, so a shipment holding an RMA'd
+ *                            serial was registered after the dispatch (the unit
+ *                            coming back) and is the newer fact.
+ *   4. dispatched          — the LATEST non-transfer OUT decides deployed vs
+ *                            rma / total-loss. getSerialInfo checks the deployed
+ *                            list before the RMA list, so a unit deployed, recalled
+ *                            and then sent out as RMA would read as deployed to
+ *                            its old customer there; the latest OUT is what
+ *                            actually happened.
+ */
+function computeSerialRecords({ data, movements, serialCosts = data.serialCosts || {} }) {
+  const up = (s) => String(s).toUpperCase();
+  const hubspotCompanyMap = data.hubspotCompanyMap || {};
+  const deviceLocationMap = data.deviceLocationMap || {};
+  const serialPOs = data.serialPOs || {};
+  const serialConditions = data.serialConditions || {};
+  const purchaseOrders = data.purchaseOrders || {};
+  const orders = data.orders || [];
+
+  // Inventory map, as getInventoryMap(): product||location -> bucket
+  const buckets = {};
+  const latestIn = {};  // SERIAL -> latest IN movement
+  const ins = {};       // SERIAL -> every IN movement, oldest first
+  for (const mv of movements) {
+    const key = mv.product + '||' + (mv.location || '');
+    if (!buckets[key]) buckets[key] = { product: mv.product, category: mv.category || '', location: mv.location || '', inStock: new Set() };
+    for (const s of mv.serials || []) {
+      if (mv.type === 'IN') {
+        buckets[key].inStock.add(s);
+        latestIn[up(s)] = mv;
+        (ins[up(s)] = ins[up(s)] || []).push(mv);
+      } else {
+        buckets[key].inStock.delete(s);
+      }
+    }
+  }
+  const available = new Set();
+  for (const b of Object.values(buckets)) for (const s of b.inStock) available.add(s);
+
+  // Supplier: the PO's supplier when the serial has one, otherwise the latest IN
+  // that names a real supplier (transfer legs copy it forward; churn / recall
+  // legs carry a label instead), otherwise ''.
+  const supplierFor = (S, poNumber, fallback = '') => {
+    if (poNumber) {
+      const po = purchaseOrders[poNumber];
+      if (po && po.supplier) return po.supplier;
+      const order = orders.find((o) => o.poNumber === poNumber);
+      if (order && order.supplier) return order.supplier;
+    }
+    if (fallback) return fallback;
+    const real = (ins[S] || []).filter((mv) => !NOT_A_SUPPLIER(mv.supplier)).pop();
+    return real ? real.supplier : '';
+  };
+
+  // Fields read off the latest IN, as getAllSerialRows computes them. Filled for
+  // every serial that has ever been received, whatever its status now.
+  const provenance = (serial) => {
+    const S = up(serial);
+    const inMv = latestIn[S];
+    const sc = S in serialConditions ? serialConditions[S] : null;
+    const poNumber = (inMv && inMv.poNumber) || serialPOs[S] || '';
+    return {
+      poNumber,
+      supplier: supplierFor(S, poNumber),
+      receivedDate: inMv ? (inMv.receivedDate || inMv.date || null) : null,
+      condition: sc !== null ? (sc.condition || '') : (inMv && inMv.condition !== 'used' ? (inMv.condition || '') : ''),
+      used: !!inMv && (inMv.used === true || inMv.condition === 'used'),
+    };
+  };
+
+  const customerFields = (customer) => {
+    const loc = deviceLocationMap[customer.trim()];
+    return {
+      customer,
+      hubspotCompanyId: (customer && hubspotCompanyMap[customer.trim()]) || null,
+      restaurantId: loc && loc.restaurantId != null ? Number(loc.restaurantId) : null,
+      businessId: loc && loc.businessId != null ? Number(loc.businessId) : null,
+    };
+  };
+  const noCustomer = { customer: '', hubspotCompanyId: null, restaurantId: null, businessId: null };
+
+  const records = new Map(); // SERIAL -> record; first status in priority order wins
+  const add = (serial, rec) => {
+    const S = up(serial);
+    if (records.has(S) || !rec.product) return;
+    records.set(S, {
+      serial,
+      product: rec.product,
+      category: rec.category || '',
+      status: rec.status,
+      location: rec.location || '',
+      ...rec.customerFields,
+      deployedAt: rec.deployedAt || null,
+      deployRef: rec.deployRef || '',
+      ...rec.prov,
+      cost: serialCosts[S] ?? null,
+    });
+  };
+
+  // 1. In flight between two warehouses (getInFlightTransfers / _inFlightSerials)
+  for (const t of data.transfers || []) {
+    if (t.status !== 'in-transit') continue;
+    const received = new Set((t.receivedSerials || []).map(up));
+    for (const p of t.products || []) {
+      for (const serial of p.serials || []) {
+        if (received.has(up(serial))) continue;
+        add(serial, { product: p.product, category: p.category, status: 'in-transit', location: t.to || '',
+          customerFields: noCustomer, prov: provenance(serial) });
+      }
+    }
+  }
+
+  // 2. In stock (getAllSerialRows), fail-tl reported as total-loss (getTotalLossRows).
+  //    Visit each serial's latest-IN bucket first so it wins a double booking.
+  const stockRows = [];
+  for (const b of Object.values(buckets)) {
+    for (const serial of b.inStock) {
+      const inMv = latestIn[up(serial)];
+      const home = inMv && inMv.product === b.product && (inMv.location || '') === b.location;
+      stockRows.push({ serial, b, home });
+    }
+  }
+  stockRows.sort((x, y) => y.home - x.home);
+  for (const { serial, b } of stockRows) {
+    const prov = provenance(serial);
+    add(serial, { product: b.product, category: b.category, location: b.location,
+      status: prov.condition === 'fail-tl' ? 'total-loss' : 'in-stock',
+      customerFields: noCustomer, prov });
+  }
+
+  // 3. On a supplier shipment still in transit
+  for (const sh of data.shipments || []) {
+    if (sh.status !== 'in-transit') continue;
+    for (const p of sh.products || []) {
+      for (const serial of p.serials || []) {
+        // Not received yet: no condition or received date (getAllSerialRows gives condition '')
+        const poNumber = sh.poNumber || serialPOs[up(serial)] || '';
+        const prov = { poNumber, supplier: supplierFor(up(serial), poNumber, sh.supplier || ''),
+          receivedDate: null, condition: '', used: false };
+        add(serial, { product: p.product, category: p.category, status: 'in-transit', location: sh.location || '',
+          customerFields: noCustomer, prov });
+      }
+    }
+  }
+
+  // 4. Dispatched: last non-transfer OUT, not back in stock
+  //    (getDeployedSerialRows / getRmaTlDispatchedRows)
+  const lastOut = {};
+  for (const mv of movements) {
+    if (mv.type === 'OUT' && !mv.isTransfer) for (const s of mv.serials || []) lastOut[s] = mv;
+  }
+  for (const [serial, mv] of Object.entries(lastOut)) {
+    if (available.has(serial)) continue;
+    const status = !mv.isRmaTl ? 'deployed' : (mv.rmaTlType === 'fail-tl' ? 'total-loss' : 'rma');
+    add(serial, { product: mv.product, category: mv.category, status,
+      customerFields: customerFields(mv.customer || ''),
+      deployedAt: mv.date, deployRef: mv.ref, prov: provenance(serial) });
+  }
+
+  return [...records.values()];
+}
+
+/**
+ * Stock on its way in. Mirrors the In Transit view (shipments with status
+ * 'in-transit', as getAllSerialRows / getStats read them) and the open count on
+ * the Purchase Orders view (orders 'pending' or 'partial', as dashboard.js
+ * openPOs). An 'in-transit' order is fully shipped, so its units are already in
+ * `shipments`; a 'partial' order's quantities are as ordered and can overlap
+ * with a shipment already arranged against it.
+ */
+function computeIncoming({ data }) {
+  const shipments = (data.shipments || [])
+    .filter((sh) => sh.status === 'in-transit')
+    .map((sh) => ({
+      id: sh.id,
+      poNumber: sh.poNumber || '',
+      supplier: sh.supplier || '',
+      location: sh.location || '',
+      expectedDate: sh.expectedBy || null,
+      products: (sh.products || []).map((p) => ({
+        product: p.product,
+        category: p.category || '',
+        quantity: (p.serials || []).length,
+        serials: (p.serials || []).filter((s) => !String(s).toUpperCase().startsWith('NS-')),
+        unitCost: p.unitCost ?? null,
+      })),
+    }));
+
+  const orders = (data.orders || [])
+    .filter((o) => o.status === 'pending' || o.status === 'partial')
+    .map((o) => ({
+      id: o.id,
+      poNumber: o.poNumber || '',
+      supplier: o.supplier || '',
+      status: o.status,
+      expectedDate: o.expectedBy || null,
+      products: (o.products || []).map((p) => ({ product: p.product, quantity: p.qty, unitCost: p.unitCost ?? null })),
+    }));
+
+  return { shipments, orders };
+}
+
 module.exports = {
   computeAvailableSerials,
   computeDeployedByCustomer,
   computeDeployedByCompany,
   loadInventory,
   computeMetrics,
+  computeSerialRecords,
+  computeIncoming,
 };

@@ -13,6 +13,7 @@
  *   HUBSPOT_SYNC_ENABLED=1  run the nightly HubSpot sync here (leave off while Firebase still runs it)
  *   plus the functions' secrets: HUBSPOT_TOKEN, MANUAL_TRIGGER_KEY, METRICS_KEY, ANTHROPIC_API_KEY,
  *   AIO_DASHBOARD_USERNAME, AIO_DASHBOARD_PASSWORD, UNIFI_API_KEY
+ *   MDM_API_KEY             read-only key for the MDM team's /mdm/v1 API
  */
 const path = require('path');
 const express = require('express');
@@ -21,6 +22,7 @@ const { createStore, APPEND_FIELDS, RECORD_FIELDS } = require('./store');
 const { createAuth } = require('./auth');
 const R = require('./rules');
 const { loadFunctions } = require('./functions-shim');
+const { createMdmApi } = require('./mdm-api');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -195,6 +197,7 @@ function createApp({ store, auth, functions, env = process.env, events }) {
     res.json({ name, url: `/files/${d.token}/${encodeURIComponent(d.safe)}`, size: req.body.length, path: d.path, uploadedAt: new Date().toISOString() });
   });
 
+  app.use('/mdm/v1', createMdmApi({ store, env }));
   app.use('/api', api);
   app.use((err, req, res, next) => {
     console.error(err);
