@@ -24,7 +24,9 @@ exports.hubspotNightlySync = onSchedule(
 exports.hubspotSyncManual = onRequest(
   { secrets: [HUBSPOT_TOKEN, MANUAL_TRIGGER_KEY] },
   async (req, res) => {
-    if (req.query.key !== MANUAL_TRIGGER_KEY.value()) {
+    // Fail closed — an unset secret rejects everything rather than opening up.
+    const expected = MANUAL_TRIGGER_KEY.value() || '';
+    if (!expected || req.query.key !== expected) {
       res.status(403).send('forbidden');
       return;
     }

@@ -130,6 +130,9 @@ function fakeDb(users, pendingUsers) {
   eq('no token → 401', r.code, 401);
   r = res(); await fns.hardwareForecast(req('Bearer bad'), r);
   eq('bad token → 401', r.code, 401);
+  delete process.env.MANUAL_TRIGGER_KEY;
+  r = res(); r.send = () => r; await fns.hubspotSyncManual(req('', { key: '' }), r);
+  eq('manual HubSpot sync with no trigger key configured → 403 for an empty key', r.code, 403);
   r = res(); await fns.hardwareForecast(req('Bearer good', {}), r);
   eq('admin without the forecast permission → 403 (profile read from Postgres)', r.code, 403);
   r = res(); await fns.aioDevices(req('Bearer good', { action: 'nope' }), r);
