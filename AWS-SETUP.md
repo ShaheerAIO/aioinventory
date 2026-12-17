@@ -40,8 +40,16 @@ Firebase and AWS share one copy of that code while both are live.
   OIDC provider `AIOEntra`, public PKCE app client `aio-inventory-web`
   (`7o92cda3qh96d2obalr69h26iu`). Entra redirect URI:
   `https://aio-inventory.auth.us-west-2.amazoncognito.com/oauth2/idpresponse`
-- Task definition `aio-inventory:2`: sign-in on (Cognito settings above, no `AUTH_MODE`).
-  No break-glass account yet (`BREAKGLASS_USERNAME` unset).
+- Task definition `aio-inventory:3` (image `52a4b0d-…`): sign-in on (Cognito settings above,
+  no `AUTH_MODE`). No break-glass account (`BREAKGLASS_USERNAME` unset) by choice: a locked-out
+  account is fixed with a one-off ECS task running SQL against `users`.
+- Secrets Manager `aio-inventory/functions` (JSON keys `HUBSPOT_TOKEN`, `UNIFI_API_KEY`, copied
+  from Firebase production's Secret Manager): HubSpot company search/docs, Forecast and
+  Networking work. Deliberately absent until cutover: `MANUAL_TRIGGER_KEY` (so
+  `hubspotSyncManual` refuses everything), `HUBSPOT_SYNC_ENABLED`, `AIO_DASHBOARD_*` (Map
+  Devices, churn, Buddy Access), `METRICS_KEY`, `ANTHROPIC_API_KEY` (PO import).
+- Data: a one-time copy of Firebase production loaded 2026-12-17 (import-firebase.js into a
+  local scratch DB → S3 → one-off ECS task; stock fingerprint matched). Not kept in sync.
 
 The admin later gave IAM user `shaheer_hasnain` Cognito and Route 53 access, so the two
 asks below were done from the CLI with the settings described.
