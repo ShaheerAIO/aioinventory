@@ -49,7 +49,7 @@ The first five items are reports Inventory can build from a read-only key. The r
 
 ## Inventory's read-only API (test version)
 
-Base URL: `https://<inventory host>/mdm/v1`. Every request needs `Authorization: Bearer <key>`; the key is shared out of band. All endpoints are GET only (anything else returns 405), responses are never cached.
+Base URL: `https://inventory.internal.dev.aioapp.com/mdm/v1`. Every request needs `Authorization: Bearer <key>`; the key is shared out of band. All endpoints are GET only (anything else returns 405), responses are never cached.
 
 - `GET /serials` returns `{ generatedAt, count, serials }`. Optional exact-match filters: `status` (`in-stock`, `in-transit`, `deployed`, `rma`, `total-loss`), `product`, `customer`, `restaurantId` (number).
 - `GET /serials/<serial>` returns one record. The serial is matched case-insensitively. 404 if unknown.
@@ -57,7 +57,7 @@ Base URL: `https://<inventory host>/mdm/v1`. Every request needs `Authorization:
 
 ```
 curl -H "Authorization: Bearer $MDM_API_KEY" \
-  "https://<inventory host>/mdm/v1/serials?status=deployed&restaurantId=42"
+  "https://inventory.internal.dev.aioapp.com/mdm/v1/serials?status=deployed&restaurantId=42"
 ```
 
 | Field | Meaning |
