@@ -33,6 +33,18 @@ Firebase and AWS share one copy of that code while both are live.
 - Task definition family `aio-inventory` (Fargate 0.25 vCPU / 512 MB, the cluster's
   shared execution role) and service `aio-inventory` in `aio-internal`, 1 task, private
   subnets, rollback on failed deploys
+- DNS: alias A record `inventory.internal.dev.aioapp.com` → `aio-internal-alb` in the
+  `internal.dev.aioapp.com` zone (Z10397461K1QYUJ8V2ZE8)
+- Cognito pool `aio-inventory-preview` (`us-west-2_N7bdK72MG`, deletion protection on,
+  admin-created users only), hosted UI domain `aio-inventory.auth.us-west-2.amazoncognito.com`,
+  OIDC provider `AIOEntra`, public PKCE app client `aio-inventory-web`
+  (`7o92cda3qh96d2obalr69h26iu`). Entra redirect URI:
+  `https://aio-inventory.auth.us-west-2.amazoncognito.com/oauth2/idpresponse`
+- Task definition `aio-inventory:2`: sign-in on (Cognito settings above, no `AUTH_MODE`).
+  No break-glass account yet (`BREAKGLASS_USERNAME` unset).
+
+The admin later gave IAM user `shaheer_hasnain` Cognito and Route 53 access, so the two
+asks below were done from the CLI with the settings described.
 
 ## Asks for the AIO tech team
 
