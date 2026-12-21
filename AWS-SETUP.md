@@ -137,6 +137,19 @@ Firebase-era profile by email on first sign-in, keeping role and permissions.
 
 ## Cutover
 
+**Final copy: 2026-12-21 23:00 Pacific**, run by EventBridge Scheduler (`aio-inventory-final-import`,
+role `aio-inventory-scheduler`) as task definition `aio-inventory-import:2`: the app image with
+`import-firebase.js --project aio-inventory-b9b29 --replace`, reading Firebase with the Google
+sign-in stored in Secrets Manager `aio-inventory/firebase-import`. Logs go to `/ecs/aio-inventory`
+under `import/`; it ends with `Final Firebase import finished OK`, or logs `…failed`, which trips
+`aio-inventory-function-failed`. Rehearsed the same day into a scratch database through the
+scheduler (all checks matched, ~12 s). Schedule `aio-inventory-delete-import-credential` deletes
+that secret at 01:00 (7-day recovery window). Anything entered on AWS before the copy is replaced;
+people's AWS profiles rejoin their Firebase-era ones by email on their next sign-in, and a tab left
+open across the copy gets 403s until reloaded. AWS is the system of record from 2026-12-22.
+
+The original plan:
+
 1. Announce a short freeze on the Vercel app; run the import.
 2. Set `APP_ENV=production` and `HUBSPOT_SYNC_ENABLED=1` on the service.
 3. Point people at `https://inventory.internal.dev.aioapp.com`; redirect the Vercel URL there.
