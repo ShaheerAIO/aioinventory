@@ -5,6 +5,8 @@
  *
  *   DATABASE_URL=postgres://… node server/scripts/import-firebase.js --project aio-inventory-stage [--replace]
  *
+ * Or, as in the container, PGHOST/PGUSER/PGPASSWORD/PGDATABASE with DB_SSL_CA (verified TLS to RDS).
+ *
  * Copies: inventory/main (+ inventory/movements and the audits collection when
  * split) → fields; users → users; activityLog → activity_log; every uploaded
  * document the data points at (Firebase Storage) → documents, with its URL in
@@ -24,7 +26,7 @@ const args = process.argv.slice(2);
 const project = args[args.indexOf('--project') + 1];
 const replace = args.includes('--replace');
 if (!args.includes('--project') || !project) { console.error('--project <firebase project id> is required'); process.exit(2); }
-if (!process.env.DATABASE_URL) { console.error('DATABASE_URL is required'); process.exit(2); }
+if (!process.env.DATABASE_URL && !process.env.PGHOST) { console.error('DATABASE_URL or PGHOST is required'); process.exit(2); }
 
 admin.initializeApp({ projectId: project, storageBucket: `${project}.firebasestorage.app` });
 const fsdb = admin.firestore();
@@ -48,7 +50,9 @@ function storageRefs(v, out = []) {
 }
 
 async function main() {
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const cfg = process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : {};   // else pg reads PGHOST etc.
+  if (process.env.DB_SSL_CA) cfg.ssl = { ca: require('fs').readFileSync(process.env.DB_SSL_CA, 'utf8'), rejectUnauthorized: true };
+  const pool = new Pool(cfg);
   const store = createStore(pool);
   await store.init();
 
