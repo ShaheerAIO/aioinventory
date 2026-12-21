@@ -41,6 +41,18 @@ function createApp({ store, auth, functions, env = process.env, events }) {
 
   app.get('/healthz', (req, res) => res.send('ok'));
 
+  // One CloudWatch line per request to the API, functions, MDM API and files (not the page's
+  // static files). No query strings (hubspotSyncManual's key rides there) and no file tokens.
+  app.use((req, res, next) => {
+    const m = /^\/(api|fn|mdm|files)\//.exec(req.path);
+    if (!m) return next();
+    const t = Date.now();
+    const where = m[1] === 'files' ? '/files/…' : req.path;
+    res.on('close', () => console.log(
+      `${req.method} ${where} ${res.statusCode} ${Date.now() - t}ms ${req.ident ? req.ident.email : '-'}`));
+    next();
+  });
+
   // ── The web app: only these paths are public ───────────────────────────
   app.get('/', (req, res) => res.sendFile(path.join(ROOT, 'index.html')));
   for (const dir of ['js', 'css', 'assets']) app.use('/' + dir, express.static(path.join(ROOT, dir), { fallthrough: false }));
@@ -272,7 +284,8 @@ async function main() {
 
   const port = Number(env.PORT) || 8080;
   createApp({ store, auth, functions, env, events }).listen(port, () =>
-    console.log(`AIO Inventory on :${port} (${env.APP_ENV || 'local'}, auth ${auth.mode})`));
+    console.log(`AIO Inventory on :${port} (${env.APP_ENV || 'local'}, auth ${auth.mode}, ` +
+      `nightly HubSpot sync ${env.HUBSPOT_SYNC_ENABLED === '1' ? 'on' : 'off'})`));
 }
 
 if (require.main === module) main().catch(e => { console.error(e); process.exit(1); });
