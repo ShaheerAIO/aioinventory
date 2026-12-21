@@ -1,7 +1,7 @@
 # AIO Inventory on AWS
 
 The `aws` branch runs the app on AWS instead of Vercel + Firebase. **Live in production
-since 2026-12-21** (task definition `aio-inventory:5`, `APP_ENV=production`, nightly HubSpot
+since 2026-12-21** (task definition `aio-inventory:6`, `APP_ENV=production`, nightly HubSpot
 sync on). Firebase and Vercel are obsolete and being retired; the executive dashboard that read
 `metrics` / `deployedByCompany` is retired too, so `METRICS_KEY` is left unset and both refuse.
 
@@ -48,9 +48,9 @@ Firebase and AWS share one copy of that code while both are live.
 - Secrets Manager `aio-inventory/functions` (JSON keys `HUBSPOT_TOKEN`, `UNIFI_API_KEY` copied
   from Firebase production's Secret Manager, and `MDM_API_KEY`, set 2026-12-17 for the MDM team's `/mdm/v1`;
   `ANTHROPIC_API_KEY` and a newly generated `MANUAL_TRIGGER_KEY` added 2026-12-21): HubSpot
-  company search/docs, Forecast, Networking, PO import and the HubSpot syncs work.
-  **Still missing: `AIO_DASHBOARD_USERNAME` / `AIO_DASHBOARD_PASSWORD`** — Map Devices, churn
-  and Buddy Access fail until they are added to this secret and to the task definition.
+  company search/docs, Forecast, Networking, PO import and the HubSpot syncs work;
+  `AIO_DASHBOARD_USERNAME` / `AIO_DASHBOARD_PASSWORD` (the ops service account) added
+  2026-12-21 in task definition `aio-inventory:6`, so Map Devices, churn and Buddy Access work.
   `METRICS_KEY` is unset on purpose (executive dashboard retired).
 - Logging and alerts: the server writes one line per `/api`, `/fn`, `/mdm`, `/files` request
   (method, path without query string or file token, status, ms, user) to `/ecs/aio-inventory`.
