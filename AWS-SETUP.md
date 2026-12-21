@@ -1,8 +1,9 @@
 # AIO Inventory on AWS
 
-The `aws` branch runs the app on AWS instead of Vercel + Firebase. The AWS copy is
-stood up empty and checked; on the green light the latest Firebase data is copied
-across once, people move over, and Firebase and Vercel are retired.
+The `aws` branch runs the app on AWS instead of Vercel + Firebase. **Live in production
+since 2026-12-21** (task definition `aio-inventory:5`, `APP_ENV=production`, nightly HubSpot
+sync on). Firebase and Vercel are obsolete and being retired; the executive dashboard that read
+`metrics` / `deployedByCompany` is retired too, so `METRICS_KEY` is left unset and both refuse.
 
 ## What runs where
 
@@ -40,14 +41,23 @@ Firebase and AWS share one copy of that code while both are live.
   OIDC provider `AIOEntra`, public PKCE app client `aio-inventory-web`
   (`7o92cda3qh96d2obalr69h26iu`). Entra redirect URI:
   `https://aio-inventory.auth.us-west-2.amazoncognito.com/oauth2/idpresponse`
-- Task definition `aio-inventory:4` (image `b68de54`): sign-in on (Cognito settings above,
+- Task definition `aio-inventory:5` (image `9a5aa1e`, 2026-12-21): `APP_ENV=production`,
+  `HUBSPOT_SYNC_ENABLED=1`, adds `ANTHROPIC_API_KEY` and `MANUAL_TRIGGER_KEY`. Revision 4 (image `b68de54`): sign-in on (Cognito settings above,
   no `AUTH_MODE`). No break-glass account (`BREAKGLASS_USERNAME` unset) by choice: a locked-out
   account is fixed with a one-off ECS task running SQL against `users`.
 - Secrets Manager `aio-inventory/functions` (JSON keys `HUBSPOT_TOKEN`, `UNIFI_API_KEY` copied
-  from Firebase production's Secret Manager, and `MDM_API_KEY`, set 2026-12-17 for the MDM team's `/mdm/v1`): HubSpot company search/docs, Forecast and
-  Networking work. Deliberately absent until cutover: `MANUAL_TRIGGER_KEY` (so
-  `hubspotSyncManual` refuses everything), `HUBSPOT_SYNC_ENABLED`, `AIO_DASHBOARD_*` (Map
-  Devices, churn, Buddy Access), `METRICS_KEY`, `ANTHROPIC_API_KEY` (PO import).
+  from Firebase production's Secret Manager, and `MDM_API_KEY`, set 2026-12-17 for the MDM team's `/mdm/v1`;
+  `ANTHROPIC_API_KEY` and a newly generated `MANUAL_TRIGGER_KEY` added 2026-12-21): HubSpot
+  company search/docs, Forecast, Networking, PO import and the HubSpot syncs work.
+  **Still missing: `AIO_DASHBOARD_USERNAME` / `AIO_DASHBOARD_PASSWORD`** — Map Devices, churn
+  and Buddy Access fail until they are added to this secret and to the task definition.
+  `METRICS_KEY` is unset on purpose (executive dashboard retired).
+- Logging and alerts: the server writes one line per `/api`, `/fn`, `/mdm`, `/files` request
+  (method, path without query string or file token, status, ms, user) to `/ecs/aio-inventory`.
+  SNS topic `aio-inventory-alerts` (email) receives alarms `aio-inventory-down` (no healthy
+  task for 3 min), `aio-inventory-5xx` (5+ server errors in 5 min) and
+  `aio-inventory-function-failed` (a log line containing `failed`, via metric filter
+  `function-failures`).
 - Data: a one-time copy of Firebase production loaded 2026-12-17 (import-firebase.js into a
   local scratch DB → S3 → one-off ECS task; stock fingerprint matched). Not kept in sync.
 
