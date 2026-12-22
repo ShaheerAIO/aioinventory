@@ -148,6 +148,10 @@ that secret at 01:00 (7-day recovery window). Anything entered on AWS before the
 people's AWS profiles rejoin their Firebase-era ones by email on their next sign-in, and a tab left
 open across the copy gets 403s until reloaded. AWS is the system of record from 2026-12-22.
 
+**Done:** the copy ran 2026-12-21 23:01 Pacific (2,793 movements, 36 users, 1,405 activity entries;
+all checks matched). The credential was deleted at 01:00; the schedules, task definition
+`aio-inventory-import` and role `aio-inventory-scheduler` were removed 2026-12-22.
+
 The original plan:
 
 1. Announce a short freeze on the Vercel app; run the import.
