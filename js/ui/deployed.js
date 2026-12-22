@@ -69,10 +69,9 @@
         // Ids of every staged entry shown
         const groupIds = () => Array.from(pendingBody.querySelectorAll('.dep-group-chk')).map(chk => chk.dataset.id);
 
-        // Set a tri-state checkbox from how many of its children are ticked
-        const setTriState = (box, checked, total) => {
+        // Parent checkbox is ticked only when every child is ticked
+        const setParentChk = (box, checked, total) => {
           box.checked = total > 0 && checked === total;
-          box.indeterminate = checked > 0 && checked < total;
         };
 
         const serialTip = (verb, serials) => serials.length
@@ -87,7 +86,7 @@
             const sel = checkedSerials(id);
             const total = pendingBody.querySelectorAll(`.dep-serial-chk-input[data-id="${id}"]`).length;
             n += sel.length; allSerials += total; allChecked.push(...sel);
-            setTriState(pendingBody.querySelector(`.dep-group-chk[data-id="${id}"]`), sel.length, total);
+            setParentChk(pendingBody.querySelector(`.dep-group-chk[data-id="${id}"]`), sel.length, total);
             const conf = pendingBody.querySelector(`.dep-confirm-btn[data-id="${id}"]`);
             const canc = pendingBody.querySelector(`.dep-unstage-btn[data-id="${id}"]`);
             if (conf) conf.title = serialTip('Confirm', sel);
@@ -96,7 +95,7 @@
           const btn = document.getElementById('dep-confirm-selected');
           if (btn) { btn.textContent = `✓ Confirm Selected (${n})`; btn.title = serialTip('Confirm', allChecked); }
           const all = document.getElementById('dep-select-all');
-          if (all) setTriState(all, n, allSerials);
+          if (all) setParentChk(all, n, allSerials);
         };
 
         // Group checkbox ticks/unticks all of its serials
