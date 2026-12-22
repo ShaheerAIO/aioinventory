@@ -129,7 +129,8 @@ const DB = (() => {
   // `rfqs` and `auditRecords` are deliberately EXCLUDED: they have their own
   // record-level write paths so that concurrent users can never overwrite each
   // other's additions. Ops that legitimately rewrite those arrays (delete/rename
-  // serial, confirm/unstage pending) pass them explicitly via _persist().
+  // serial) pass them explicitly via _persist(); confirm/unstage pending use
+  // _pendingOp().
   const SAVE_FIELDS = ['thresholds','shipments','transfers','serialCosts','serialConditions','purchaseOrders','serialPOs','serialEvents','customSuppliers','customLocations','orders','suppliers','productRecords','pendingUsers','pausedAudits','hubspotCompanyMap','hubspotIgnored','deviceLocationMap','forecastSettings'];
 
   // A write that HANGS (no network) would otherwise be invisible: no error, no
@@ -669,7 +670,18 @@ const DB = (() => {
   // ── Pending Deployments ──────────────────────────────────────────────
   function addPendingDeployment(pd)   { if(!_data.pendingDeployments) _data.pendingDeployments=[]; _data.pendingDeployments.push(pd); _appendArray('pendingDeployments', [pd]); }
   function getPendingDeployments()    { return _data.pendingDeployments || []; }
-  function removePendingDeployment(id){ _data.pendingDeployments = (_data.pendingDeployments||[]).filter(p => p.id !== id); _persist([...SAVE_FIELDS, 'pendingDeployments']); }
+  function removePendingDeployment(id){
+    _data.pendingDeployments = (_data.pendingDeployments||[]).filter(p => p.id !== id);
+    _pendingOp({ op: 'remove', field: 'pendingDeployments', id });
+  }
+  // Confirm / cancel / partial confirm change only the record they touch (server
+  // upsert/remove by id). Rewriting the whole array from _data put confirmed
+  // records back whenever another change landed between the local edit and the
+  // write, and people then confirmed them a second time.
+  function _pendingOp(body) {
+    if (!_connected) { _noDbFail(); return; }
+    return _guardedWrite('/api/data/op', 'POST', body);
+  }
   // RFQ requests (js/rfq.js). Like pendingDeployments, kept out of SAVE_FIELDS: new
   // requests are appended with arrayUnion so two people submitting at once both land.
   function addRfq(r)            { if(!_data.rfqs) _data.rfqs=[]; _data.rfqs.push(r); _appendArray('rfqs', [r]); }
@@ -680,7 +692,10 @@ const DB = (() => {
   }
   function updatePendingDeployment(id, changes) {
     const idx = (_data.pendingDeployments||[]).findIndex(p => p.id === id);
-    if (idx > -1) { _data.pendingDeployments[idx] = { ..._data.pendingDeployments[idx], ...changes }; _persist([...SAVE_FIELDS, 'pendingDeployments']); }
+    if (idx > -1) {
+      _data.pendingDeployments[idx] = { ..._data.pendingDeployments[idx], ...changes };
+      _pendingOp({ op: 'upsert', field: 'pendingDeployments', record: _data.pendingDeployments[idx] });
+    }
   }
 
 

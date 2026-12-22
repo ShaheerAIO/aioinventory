@@ -126,7 +126,7 @@ function createApp({ store, auth, functions, env = process.env, events }) {
     res.json(await store.setFields(fields, req.body.clientId));
   });
 
-  // Record-level writes: append (movements, staged deployments, RFQs), upsert/remove (audits)
+  // Record-level writes: append (movements, staged deployments, RFQs), upsert/remove (audits, staged deployments)
   api.post('/data/op', need(R.canEdit), async (req, res) => {
     const { op, field, items, record, id, clientId } = req.body || {};
     if (op === 'append' && APPEND_FIELDS.includes(field) && Array.isArray(items) && items.length) {

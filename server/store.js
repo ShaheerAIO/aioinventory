@@ -12,7 +12,7 @@ const crypto = require('crypto');
 // Arrays the browser appends to without rewriting them (was Firestore arrayUnion),
 // and arrays whose records it saves or deletes one at a time by id.
 const APPEND_FIELDS = ['movements', 'pendingDeployments', 'rfqs'];
-const RECORD_FIELDS = ['auditRecords'];
+const RECORD_FIELDS = ['auditRecords', 'pendingDeployments'];
 
 // Same identity as js/db.js _mvKey: a record's id, or its whole JSON if it has none
 const recKey = r => (r && r.id != null ? 'i' + r.id : 'j' + JSON.stringify(r));

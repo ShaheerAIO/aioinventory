@@ -4,6 +4,20 @@
  */
 var CHANGELOG = [
   {
+    version: 'v158',
+    date: '2026-12-22',
+    title: 'Pending Deployments: Clearer Selection and Fixes',
+    changes: [
+      { type: 'improved', text: 'Pending Deployment: ticking a customer ticks all its serials, and unticking any serial clears the customer tick. Serials start unticked' },
+      { type: 'improved', text: 'Hover over Confirm Deployed or Cancel to see exactly which serials it will act on' },
+      { type: 'fixed', text: 'Cancel now unstages only the ticked serials; the rest stay pending' },
+      { type: 'fixed', text: 'A confirmed staged deployment could come back on a slow connection and get confirmed a second time, recording the units as deployed twice. Confirming now saves only that one record, and a unit that is already deployed is never deployed again' },
+      { type: 'fixed', text: 'Stage all checks every row before staging anything, so one bad serial no longer leaves the other rows half-staged' },
+      { type: 'improved', text: 'If Stage all or Dispatch all can\u2019t go ahead, the reason now stays on screen under the button instead of disappearing after 5 seconds' },
+      { type: 'fixed', text: 'Rows staged in the same instant could share an id, so confirming or cancelling one also removed the other' },
+    ],
+  },
+  {
     version: 'v157',
     date: '2026-12-11',
     title: 'Stock Holding: Pending Deploy Filter',

@@ -1292,10 +1292,49 @@ const Inventory = (() => {
 
   // ── Recall deployed serial back to stock for servicing ─────────────
   // ── Pending Deployment ───────────────────────────────────────────────
+  // Ids for staged records. Date.now() alone repeats when several rows are
+  // staged in the same millisecond, and the Stock Deployed buttons find records by id.
+  let _lastPendingId = 0;
+  function _nextPendingId() { _lastPendingId = Math.max(Date.now(), _lastPendingId + 1); return _lastPendingId; }
+
   function stagePendingDeployment(opts) {
     const { customer, by, ref, serials } = opts;
     if (!customer) throw new Error('Customer / account is required.');
+    checkStageable(serials);
+
+    // Resolve product/category/location per serial from inventory map
+    const map = getInventoryMap();
+    const groups = {};
+    serials.forEach(s => {
+      Object.values(map).forEach(v => {
+        if (v.inStock.has(s)) {
+          const k = v.product + '||' + v.location;
+          if (!groups[k]) groups[k] = { product: v.product, location: v.location, category: v.category, serials: [] };
+          groups[k].serials.push(s);
+        }
+      });
+    });
+
+    Object.values(groups).forEach(g => {
+      DB.addPendingDeployment({
+        id: _nextPendingId(),
+        product: g.product, category: g.category, location: g.location,
+        customer, by: by || '', ref: ref || '',
+        serials: g.serials,
+        stagedAt: new Date().toISOString(),
+      });
+    });
+  }
+
+  // Throws if any of these serials can't be staged. Stock Out calls it with every
+  // row's serials before staging any, so Stage all saves everything or nothing.
+  function checkStageable(serials) {
     if (!serials || serials.length === 0) throw new Error('Add at least one serial number.');
+
+    const seen = new Set();
+    const repeated = [...new Set(serials.filter(s => { const u = s.toUpperCase(); if (seen.has(u)) return true; seen.add(u); return false; }))];
+    if (repeated.length > 0)
+      throw new Error('Serial entered more than once: ' + repeated.join(', '));
 
     // Block if already deployed
     const deployedSet = new Set(getDeployedSerialRows().map(r => r.serial.toUpperCase()));
@@ -1332,30 +1371,6 @@ const Inventory = (() => {
       const detail = stageMismatches.map(m => `${m.serial} belongs to ${m.currentProduct}`).join('; ');
       throw new Error(`Product mismatch: ${detail}`);
     }
-
-    // Resolve product/category/location per serial from inventory map
-    const map = getInventoryMap();
-    const groups = {};
-    serials.forEach(s => {
-      Object.values(map).forEach(v => {
-        if (v.inStock.has(s)) {
-          const k = v.product + '||' + v.location;
-          if (!groups[k]) groups[k] = { product: v.product, location: v.location, category: v.category, serials: [] };
-          groups[k].serials.push(s);
-        }
-      });
-    });
-
-    const now = Date.now();
-    Object.values(groups).forEach((g, i) => {
-      DB.addPendingDeployment({
-        id: now + i,
-        product: g.product, category: g.category, location: g.location,
-        customer, by: by || '', ref: ref || '',
-        serials: g.serials,
-        stagedAt: new Date().toISOString(),
-      });
-    });
   }
 
   function confirmDeployment(pendingId, serials) {
@@ -1368,13 +1383,18 @@ const Inventory = (() => {
       : pd.serials.slice();
     if (!toConfirm.length) return;
 
+    // A record already confirmed can reappear for a moment (a server update
+    // landing mid-save). Never write a second OUT for a unit that's deployed.
+    const deployedSet = new Set(getDeployedSerialRows().map(r => r.serial.toUpperCase()));
+    const toDeploy = toConfirm.filter(s => !deployedSet.has(s.toUpperCase()));
+
     // Create the real OUT movement
-    DB.addMovement({
+    if (toDeploy.length) DB.addMovement({
       id: Date.now(),
       type: 'OUT',
       product: pd.product, category: pd.category, location: pd.location,
       customer: pd.customer, by: pd.by || '', ref: pd.ref || '',
-      serials: toConfirm,
+      serials: toDeploy,
       date: new Date().toISOString(),
     });
 
@@ -1474,7 +1494,7 @@ const Inventory = (() => {
   }
 
     DB.onReady(() => refreshProducts());
-    return { getInventoryMap, getStockByProduct, getDeployedByProduct, getDeployedByCustomer, getCustomerDetail, getAllSerialRows, getDeployedSerialRows, getRmaTlDispatchedRows, getTotalLossRows, getAvailableSerials, getLowStockItems, getSerialInfo, searchSerials, getSerialKnownProduct, stockIn, getPlaceholderConflicts, createShipment, receiveShipment, receivePartialShipment, closeShipmentWithoutStock, stockOut, stockOutByProduct, dispatchTransfer, receiveTransfer, cancelTransfer, getInFlightTransfers, getTransferInFlightSerials, stagePendingDeployment, confirmDeployment, confirmDeployments, getPendingDeploymentSerials, getLocations, getSuppliers, getProducts, isSerialEditable, getEditableProperties, superEditSerial, getCustomers, getStats, recallToServicing, churnCustomer, createOrder, refreshProducts, CATEGORIES, PRODUCTS };
+    return { getInventoryMap, getStockByProduct, getDeployedByProduct, getDeployedByCustomer, getCustomerDetail, getAllSerialRows, getDeployedSerialRows, getRmaTlDispatchedRows, getTotalLossRows, getAvailableSerials, getLowStockItems, getSerialInfo, searchSerials, getSerialKnownProduct, stockIn, getPlaceholderConflicts, createShipment, receiveShipment, receivePartialShipment, closeShipmentWithoutStock, stockOut, stockOutByProduct, dispatchTransfer, receiveTransfer, cancelTransfer, getInFlightTransfers, getTransferInFlightSerials, stagePendingDeployment, checkStageable, confirmDeployment, confirmDeployments, getPendingDeploymentSerials, getLocations, getSuppliers, getProducts, isSerialEditable, getEditableProperties, superEditSerial, getCustomers, getStats, recallToServicing, churnCustomer, createOrder, refreshProducts, CATEGORIES, PRODUCTS };
 
   function createOrder(opts) {
     const { supplier, poNumber, expectedBy, products, taxRate, taxAmount, taxRef } = opts;
