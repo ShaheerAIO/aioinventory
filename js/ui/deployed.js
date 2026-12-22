@@ -40,12 +40,12 @@
             .reduce((a, c) => a + c, 0);
           const costed = pd.serials.filter(s => DB.getSerialCost(s) != null).length;
           const serialChecks = pd.serials.map(s =>
-            `<label class="dep-serial-chk" style="font-size:12px;color:var(--text-muted);font-family:var(--mono);"><input type="checkbox" class="dep-serial-chk-input" data-id="${pd.id}" data-serial="${esc(s)}" checked />${esc(s)}</label>`
+            `<label class="dep-serial-chk" style="font-size:12px;color:var(--text-muted);font-family:var(--mono);"><input type="checkbox" class="dep-serial-chk-input" data-id="${pd.id}" data-serial="${esc(s)}" />${esc(s)}</label>`
           ).join('');
           return `<div class="dep-pending-group">
             <div class="dep-pending-group-header">
               <div style="display:flex;align-items:center;gap:8px;">
-                <input type="checkbox" class="dep-group-chk" data-id="${pd.id}" title="Select this entry for batch confirm" />
+                <input type="checkbox" class="dep-group-chk" data-id="${pd.id}" title="Select / deselect all serials in this entry" />
                 <span class="dep-pending-group-title">${esc(pd.customer)}</span>
                 <span class="cat-badge">${esc(pd.product)}</span>
                 ${pd.location ? `<span class="loc-badge">${esc(pd.location)}</span>` : ''}
@@ -66,54 +66,70 @@
           pendingBody.querySelectorAll(`.dep-serial-chk-input[data-id="${id}"]:checked`)
         ).map(cb => cb.dataset.serial);
 
-        // Ids of the staged entries selected (group checkbox ticked) for batch confirm
-        const selectedGroupIds = () => Array.from(
-          pendingBody.querySelectorAll('.dep-group-chk:checked')
-        ).map(chk => chk.dataset.id);
+        // Ids of every staged entry shown
+        const groupIds = () => Array.from(pendingBody.querySelectorAll('.dep-group-chk')).map(chk => chk.dataset.id);
 
-        // Update the "Confirm Selected (N)" label — N = checked serials in selected groups
-        const updateSelectedCount = () => {
-          const n = selectedGroupIds().reduce((a, id) => a + checkedSerials(id).length, 0);
-          const btn = document.getElementById('dep-confirm-selected');
-          if (btn) btn.textContent = `✓ Confirm Selected (${n})`;
-          const all = document.getElementById('dep-select-all');
-          if (all) {
-            const groups = pendingBody.querySelectorAll('.dep-group-chk').length;
-            const checked = pendingBody.querySelectorAll('.dep-group-chk:checked').length;
-            all.checked = checked > 0;
-            all.indeterminate = checked > 0 && checked < groups;
-          }
+        // Set a tri-state checkbox from how many of its children are ticked
+        const setTriState = (box, checked, total) => {
+          box.checked = total > 0 && checked === total;
+          box.indeterminate = checked > 0 && checked < total;
         };
 
-        // Group checkbox selects the entry for batch confirm (independent of its serials)
+        const serialTip = (verb, serials) => serials.length
+          ? `${verb} ${serials.length} unit${serials.length!==1?'s':''}:\n${serials.join('\n')}`
+          : `Nothing selected — tick serials below to ${verb.toLowerCase()}`;
+
+        // Sync group/"Select all" checkboxes, button tooltips and the "Confirm Selected (N)" label
+        const updateSelectedCount = () => {
+          let n = 0, allSerials = 0;
+          const allChecked = [];
+          groupIds().forEach(id => {
+            const sel = checkedSerials(id);
+            const total = pendingBody.querySelectorAll(`.dep-serial-chk-input[data-id="${id}"]`).length;
+            n += sel.length; allSerials += total; allChecked.push(...sel);
+            setTriState(pendingBody.querySelector(`.dep-group-chk[data-id="${id}"]`), sel.length, total);
+            const conf = pendingBody.querySelector(`.dep-confirm-btn[data-id="${id}"]`);
+            const canc = pendingBody.querySelector(`.dep-unstage-btn[data-id="${id}"]`);
+            if (conf) conf.title = serialTip('Confirm', sel);
+            if (canc) canc.title = serialTip('Cancel', sel);
+          });
+          const btn = document.getElementById('dep-confirm-selected');
+          if (btn) { btn.textContent = `✓ Confirm Selected (${n})`; btn.title = serialTip('Confirm', allChecked); }
+          const all = document.getElementById('dep-select-all');
+          if (all) setTriState(all, n, allSerials);
+        };
+
+        // Group checkbox ticks/unticks all of its serials
         pendingBody.querySelectorAll('.dep-group-chk').forEach(chk => {
-          chk.addEventListener('change', updateSelectedCount);
+          chk.addEventListener('change', () => {
+            pendingBody.querySelectorAll(`.dep-serial-chk-input[data-id="${chk.dataset.id}"]`).forEach(cb => { cb.checked = chk.checked; });
+            updateSelectedCount();
+          });
         });
 
-        // Serial checkbox just refreshes the count
+        // Serial checkbox refreshes its group's state and the count
         pendingBody.querySelectorAll('.dep-serial-chk-input').forEach(cb => {
           cb.addEventListener('change', updateSelectedCount);
         });
 
-        // Header "All" toggle — selects/deselects all staged entries
+        // Header "Select all" — ticks/unticks every staged serial
         const selectAll = document.getElementById('dep-select-all');
         if (selectAll) {
           selectAll.onchange = () => {
-            pendingBody.querySelectorAll('.dep-group-chk').forEach(chk => { chk.checked = selectAll.checked; });
+            pendingBody.querySelectorAll('.dep-serial-chk-input').forEach(cb => { cb.checked = selectAll.checked; });
             updateSelectedCount();
           };
         }
 
-        // Confirm Selected — batch confirm checked serials in the selected groups
+        // Confirm Selected — batch confirm every ticked serial
         const confirmSelectedBtn = document.getElementById('dep-confirm-selected');
         if (confirmSelectedBtn) {
           confirmSelectedBtn.onclick = () => {
-            const ids = selectedGroupIds();
-            const selections = ids
+            const selections = groupIds()
               .map(id => ({ id: Number(id), serials: checkedSerials(id) }))
               .filter(sel => sel.serials.length);
             const total = selections.reduce((a, s) => a + s.serials.length, 0);
-            if (!total) { UI.showAlert('Select one or more staged entries to confirm.', 'error'); return; }
+            if (!total) { UI.showAlert('Tick one or more serials to confirm.', 'error'); return; }
             if (!confirm(`Confirm deployment of ${total} unit${total!==1?'s':''} across ${selections.length} group${selections.length!==1?'s':''}?
 
 This will remove them from Stock Holding and add them to Stock Deployed.`)) return;
@@ -134,6 +150,8 @@ This will remove them from Stock Holding and add them to Stock Deployed.`)) retu
             if (!serials.length) { UI.showAlert('Select at least one item in this group to confirm.', 'error'); return; }
             if (!confirm(`Confirm deployment of ${serials.length} unit${serials.length!==1?'s':''} to "${pd.customer}"?
 
+${serials.join('\n')}
+
 This will remove them from Stock Holding and add them to Stock Deployed.`)) return;
             try {
               Inventory.confirmDeployment(Number(btn.dataset.id), serials);
@@ -143,15 +161,21 @@ This will remove them from Stock Holding and add them to Stock Deployed.`)) retu
           });
         });
 
-        // Wire cancel/unstage buttons
+        // Wire cancel/unstage buttons (unstages only that group's checked serials)
         pendingBody.querySelectorAll('.dep-unstage-btn').forEach(btn => {
           btn.addEventListener('click', () => {
             const pd = DB.getPendingDeployments().find(p => p.id == btn.dataset.id);
             if (!pd) return;
-            if (!confirm(`Cancel staged deployment for "${pd.customer}"?
+            const serials = checkedSerials(btn.dataset.id);
+            if (!serials.length) { UI.showAlert('Select at least one item in this group to cancel.', 'error'); return; }
+            if (!confirm(`Cancel staged deployment of ${serials.length} unit${serials.length!==1?'s':''} for "${pd.customer}"?
 
-Items will remain in Stock Holding with no customer attached.`)) return;
-            DB.removePendingDeployment(Number(btn.dataset.id));
+${serials.join('\n')}
+
+These will remain in Stock Holding with no customer attached.`)) return;
+            const remaining = pd.serials.filter(s => !serials.includes(s));
+            if (remaining.length) DB.updatePendingDeployment(pd.id, { serials: remaining });
+            else DB.removePendingDeployment(pd.id);
             renderDeployed();
           });
         });
