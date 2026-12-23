@@ -10,10 +10,10 @@
  *     people adding at once can never overwrite each other
  */
 const DB = (() => {
-  let _data  = { movements: [], thresholds: {}, shipments: [], transfers: [], serialCosts: {}, serialConditions: {}, customSuppliers: [], customLocations: [], orders: [], suppliers: [], productRecords: [], auditRecords: [], pendingUsers: {}, pendingDeployments: [], rfqs: [], pausedAudits: {}, hubspotCompanyMap: {}, hubspotIgnored: [], deviceLocationMap: {}, forecastSettings: {} };
+  let _data  = { movements: [], thresholds: {}, shipments: [], transfers: [], serialCosts: {}, serialConditions: {}, serialFlags: {}, customSuppliers: [], customLocations: [], orders: [], suppliers: [], productRecords: [], auditRecords: [], pendingUsers: {}, pendingDeployments: [], rfqs: [], pausedAudits: {}, hubspotCompanyMap: {}, hubspotIgnored: [], deviceLocationMap: {}, forecastSettings: {} };
 
   // Default for every field the app knows about; anything else the server sends is kept as is
-  const DEFAULTS = { movements: [], thresholds: {}, shipments: [], transfers: [], serialCosts: {}, serialConditions: {}, purchaseOrders: {}, serialPOs: {}, serialEvents: {}, customSuppliers: [], customLocations: [], orders: [], suppliers: [], productRecords: [], auditRecords: [], pendingUsers: {}, pendingDeployments: [], rfqs: [], pausedAudits: {}, hubspotCompanyMap: {}, hubspotIgnored: [], deviceLocationMap: {}, forecastSettings: {} };
+  const DEFAULTS = { movements: [], thresholds: {}, shipments: [], transfers: [], serialCosts: {}, serialConditions: {}, serialFlags: {}, purchaseOrders: {}, serialPOs: {}, serialEvents: {}, customSuppliers: [], customLocations: [], orders: [], suppliers: [], productRecords: [], auditRecords: [], pendingUsers: {}, pendingDeployments: [], rfqs: [], pausedAudits: {}, hubspotCompanyMap: {}, hubspotIgnored: [], deviceLocationMap: {}, forecastSettings: {} };
   const _clone = v => JSON.parse(JSON.stringify(v));
 
   // Set the fields the server sent; with `all`, reset every known field first
@@ -131,7 +131,7 @@ const DB = (() => {
   // other's additions. Ops that legitimately rewrite those arrays (delete/rename
   // serial) pass them explicitly via _persist(); confirm/unstage pending use
   // _pendingOp().
-  const SAVE_FIELDS = ['thresholds','shipments','transfers','serialCosts','serialConditions','purchaseOrders','serialPOs','serialEvents','customSuppliers','customLocations','orders','suppliers','productRecords','pendingUsers','pausedAudits','hubspotCompanyMap','hubspotIgnored','deviceLocationMap','forecastSettings'];
+  const SAVE_FIELDS = ['thresholds','shipments','transfers','serialCosts','serialConditions','serialFlags','purchaseOrders','serialPOs','serialEvents','customSuppliers','customLocations','orders','suppliers','productRecords','pendingUsers','pausedAudits','hubspotCompanyMap','hubspotIgnored','deviceLocationMap','forecastSettings'];
 
   // A write that HANGS (no network) would otherwise be invisible: no error, no
   // banner, and the change dies with the tab. Race it against a timer.
@@ -371,7 +371,7 @@ const DB = (() => {
       ...mv,
       serials: mv.serials.filter(x => !kill.has(x.toUpperCase()))
     })).filter(mv => mv.serials.length > 0);
-    kill.forEach(s => { delete _data.serialCosts[s]; });
+    kill.forEach(s => { delete _data.serialCosts[s]; if (_data.serialFlags) delete _data.serialFlags[s]; });
     return _persist([...SAVE_FIELDS, 'movements']);
   }
 
@@ -386,6 +386,10 @@ const DB = (() => {
     if (_data.serialCosts[o] !== undefined) {
       _data.serialCosts[n] = _data.serialCosts[o];
       delete _data.serialCosts[o];
+    }
+    if (_data.serialFlags && _data.serialFlags[o] !== undefined) {
+      _data.serialFlags[n] = _data.serialFlags[o];
+      delete _data.serialFlags[o];
     }
     _persist([...SAVE_FIELDS, 'movements']);
   }
@@ -477,7 +481,7 @@ const DB = (() => {
       _data.movements = _data.movements.map(mv =>
         mv.serials.some(x => x.toUpperCase() === s)
           ? { ...mv, serials: mv.serials.map(x => x.toUpperCase() === s ? n : x) } : mv);
-      ['serialCosts', 'serialPOs', 'serialConditions', 'serialEvents'].forEach(f => {
+      ['serialCosts', 'serialPOs', 'serialConditions', 'serialEvents', 'serialFlags'].forEach(f => {
         const m = _data[f];
         if (m && m[s] !== undefined) { m[n] = m[s]; delete m[s]; }
       });
@@ -568,6 +572,17 @@ const DB = (() => {
       return mv;
     });
     _persist([...SAVE_FIELDS, 'movements']);
+  }
+  function getSerialFlag(serial) {
+    const f = (_data.serialFlags || {})[String(serial).toUpperCase()];
+    return f || null;
+  }
+  function isSerialDiscrepant(serial) {
+    return !!(getSerialFlag(serial) && getSerialFlag(serial).discrepant === true);
+  }
+  function clearSerialDiscrepant(serial) {
+    if (_data.serialFlags) delete _data.serialFlags[String(serial).toUpperCase()];
+    return _persist(['serialFlags']);
   }
   function getSerialCondition(serial) {
     const s = serial.toUpperCase();
@@ -738,7 +753,7 @@ const DB = (() => {
   }
 
   init();
-  return { onReady, getData, save:_save, addMovement, addMovements, setThreshold, getThreshold, addShipment, updateShipment, removeShipment, addTransfer, updateTransfer, getTransfers, setSerialCost, getSerialCost, setProductCost, setHubspotCompanyId, getHubspotCompanyId, getHubspotCompanyMap, setHubspotIgnored, isHubspotIgnored, getHubspotIgnored, setDeviceLocation, getDeviceLocation, getDeviceLocationMap, setForecastSetting, getForecastSettings, deleteSerial, deleteSerials, renameSerial, editSerialProperties, renameLocation, updateSerialCondition, updateSerialConditions, getSerialCondition, savePO, getPO, getAllPOs, getPONumbers, getPOUnitCost, setSerialPO, getSerialPO, getSerialEvents, addCustomSupplier, addCustomLocation, getCustomSuppliers, getCustomLocations, addOrder, updateOrder, removeOrder, getOrders, addSupplier, updateSupplier, removeSupplier, getSupplierRecords, addProductRecord, updateProductRecord, removeProductRecord, getProductRecords, addAuditRecord, saveAuditRecord, deleteAuditRecord, getAuditRecords, setPendingUser, getPendingUser, removePendingUser, addPendingDeployment, getPendingDeployments, removePendingDeployment, updatePendingDeployment, addRfq, getRfqs, updateRfq, savePausedAudit, getPausedAudit, getAllPausedAudits, clearPausedAudit, exportJSON, importJSON, uploadDocument, addDocumentToShipment, removeDocumentFromShipment, addDocumentToOrder };
+  return { onReady, getData, save:_save, addMovement, addMovements, setThreshold, getThreshold, addShipment, updateShipment, removeShipment, addTransfer, updateTransfer, getTransfers, setSerialCost, getSerialCost, setProductCost, setHubspotCompanyId, getHubspotCompanyId, getHubspotCompanyMap, setHubspotIgnored, isHubspotIgnored, getHubspotIgnored, setDeviceLocation, getDeviceLocation, getDeviceLocationMap, setForecastSetting, getForecastSettings, deleteSerial, deleteSerials, renameSerial, editSerialProperties, renameLocation, updateSerialCondition, updateSerialConditions, getSerialCondition, getSerialFlag, isSerialDiscrepant, clearSerialDiscrepant, savePO, getPO, getAllPOs, getPONumbers, getPOUnitCost, setSerialPO, getSerialPO, getSerialEvents, addCustomSupplier, addCustomLocation, getCustomSuppliers, getCustomLocations, addOrder, updateOrder, removeOrder, getOrders, addSupplier, updateSupplier, removeSupplier, getSupplierRecords, addProductRecord, updateProductRecord, removeProductRecord, getProductRecords, addAuditRecord, saveAuditRecord, deleteAuditRecord, getAuditRecords, setPendingUser, getPendingUser, removePendingUser, addPendingDeployment, getPendingDeployments, removePendingDeployment, updatePendingDeployment, addRfq, getRfqs, updateRfq, savePausedAudit, getPausedAudit, getAllPausedAudits, clearPausedAudit, exportJSON, importJSON, uploadDocument, addDocumentToShipment, removeDocumentFromShipment, addDocumentToOrder };
 })();
 
 let _currentView = 'dashboard';

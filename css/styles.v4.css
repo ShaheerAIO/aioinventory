@@ -1021,3 +1021,6 @@ select:-webkit-autofill, textarea:-webkit-autofill {
 .ts-dropdown .active { background: var(--bg-2); color: var(--text); }
 .ts-dropdown [data-selectable] .highlight { background: rgba(249, 103, 78, .2); color: inherit; }
 .ts-dropdown .no-results { padding: 8px 14px; color: var(--text-muted); }
+
+/* Discrepant serial chip */
+.chip-discrepant { display:inline-block; margin-left:6px; padding:1px 8px; font-size:11px; font-weight:600; line-height:16px; border-radius:999px; background:var(--danger-bg); color:var(--danger-text); border:1px solid var(--danger-border); vertical-align:middle; white-space:nowrap; font-family:var(--font); }

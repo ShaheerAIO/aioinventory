@@ -30,10 +30,11 @@
     res.innerHTML = `
       <div class="lookup-status-card">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-          <span style="font-family:var(--mono);font-size:15px;font-weight:600">${esc(info.serial)}</span>${statusBadge}${pendingBadge}${condBadge}${usedBadge}
+          <span style="font-family:var(--mono);font-size:15px;font-weight:600">${esc(info.serial)}</span>${UI._.discrepantChip(info.serial)}${statusBadge}${pendingBadge}${condBadge}${usedBadge}
           ${cost != null ? `<span style="font-size:12px;color:var(--text-muted)">Cost: <strong>${costStr}</strong></span>` : ''}
           ${Auth.can('superEdit') && Inventory.getEditableProperties(info.serial) ? `<button class="btn btn-ghost btn-xs" id="btn-super-edit" style="margin-left:auto;color:var(--danger-text);border-color:var(--danger-border);" title="Change any property of this unit (logged)">✎ Edit all properties</button>` : ''}
         </div>
+        ${DB.isSerialDiscrepant(info.serial) ? `<div class="lookup-discrepant-note" style="font-size:12px;color:var(--danger-text);margin-bottom:10px;">${esc((DB.getSerialFlag(info.serial) || {}).note || 'Marked discrepant')}${Auth.canEdit() ? ` <button class="btn btn-ghost btn-xs" id="btn-clear-discrepant" style="margin-left:8px;color:var(--danger-text);border-color:var(--danger-border);">Clear discrepant flag</button>` : ''}</div>` : ''}
         <div class="lookup-meta">
           <div><div class="lookup-meta-label">Product</div>${esc(info.currentProduct||'—')}</div>
           <div><div class="lookup-meta-label">Location</div><span class="loc-badge">${esc(info.currentLocation||'—')}</span></div>
@@ -53,6 +54,12 @@
         <table><thead><tr><th style="width:18%">Date</th><th style="width:10%">Type</th><th style="width:22%">Product</th><th style="width:18%">Location</th><th style="width:18%">Party</th><th style="width:14%">Ref</th></tr></thead>
         <tbody>${info.history.map(m=>`<tr><td style="color:var(--text-hint)">${fmtDateFull(m.date)}</td><td><span class="badge ${m.type==='IN'?'b-in':'b-out'}">${m.type}</span>${m.isTransfer?'<span class="badge b-transfer" style="margin-left:4px;">⇄ TRF</span>':''}</td><td>${esc(m.product)}</td><td><span class="loc-badge">${esc(m.location||'—')}</span></td><td>${esc(m.isTransfer ? (m.type==='IN' ? 'from ' + (m.transferFrom||'?') : 'to ' + (m.transferTo||'?')) : (m.type==='IN'?(m.supplier||'—'):(m.customer||'—')))}</td><td style="color:var(--text-hint)">${esc(m.ref||'—')}</td></tr>`).join('')}</tbody></table>
       </div>` : ''}`;
+    const clrBtn = document.getElementById('btn-clear-discrepant');
+    if (clrBtn) clrBtn.addEventListener('click', () => {
+      if (!confirm(`Clear the discrepant flag on ${info.serial}?`)) return;
+      DB.clearSerialDiscrepant(info.serial);
+      renderLookup(info.serial);
+    });
     const superBtn = document.getElementById('btn-super-edit');
     if (superBtn) superBtn.addEventListener('click', () => _showSuperEditModal(info.serial));
   }
@@ -171,7 +178,7 @@
     const LIMIT = 100;
     const rows = matches.slice(0, LIMIT).map(sn => {
       const i = Inventory.getSerialInfo(sn);
-      return `<tr class="lookup-match" data-serial="${esc(sn)}" style="cursor:pointer"><td style="font-family:var(--mono)">${esc(sn)}</td><td>${esc(i.currentProduct||'—')}</td><td>${_lookupStatusBadge(i.status)}</td><td>${esc(i.status==='dispatched' ? (i.deployedTo||'—') : (i.currentLocation||'—'))}</td></tr>`;
+      return `<tr class="lookup-match" data-serial="${esc(sn)}" style="cursor:pointer"><td style="font-family:var(--mono)">${esc(sn)}${UI._.discrepantChip(sn)}</td><td>${esc(i.currentProduct||'—')}</td><td>${_lookupStatusBadge(i.status)}</td><td>${esc(i.status==='dispatched' ? (i.deployedTo||'—') : (i.currentLocation||'—'))}</td></tr>`;
     }).join('');
     res.innerHTML = `<div class="panel" style="margin-bottom:0">
         <div class="panel-title">${matches.length} serials match <code>${esc(q)}</code>${matches.length > LIMIT ? ` — showing first ${LIMIT}, type more digits to narrow` : ''}</div>

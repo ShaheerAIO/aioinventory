@@ -76,6 +76,7 @@ const Activity = (() => {
     deleteSerial:  s  => ({ text: `Serial deleted: ${s}`, serials: [s] }),
     deleteSerials: ss => ({ text: `${n(ss)} serial(s) deleted`, serials: ss }),
     renameSerial:  (a, b) => ({ text: `Serial renamed: ${a} → ${b}`, serials: [a, b] }),
+    clearSerialDiscrepant: s => ({ text: 'Discrepant flag cleared', serials: [s] }),
     renameLocation:(a, b) => ({ text: `Location renamed: ${a} → ${b}` }),
     // Super admin rewrite of a unit: every field before → after, the reason, and
     // the unit's movements as they were (batch serial lists dropped for size) so

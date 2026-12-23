@@ -277,6 +277,7 @@ function computeSerialRecords({ data, movements, serialCosts = data.serialCosts 
   const deviceLocationMap = data.deviceLocationMap || {};
   const serialPOs = data.serialPOs || {};
   const serialConditions = data.serialConditions || {};
+  const serialFlags = data.serialFlags || {};
   const purchaseOrders = data.purchaseOrders || {};
   const orders = data.orders || [];
 
@@ -357,6 +358,7 @@ function computeSerialRecords({ data, movements, serialCosts = data.serialCosts 
       deployRef: rec.deployRef || '',
       ...rec.prov,
       cost: serialCosts[S] ?? null,
+      discrepant: !!(serialFlags[S] && serialFlags[S].discrepant === true),
     });
   };
 

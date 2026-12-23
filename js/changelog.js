@@ -4,6 +4,15 @@
  */
 var CHANGELOG = [
   {
+    version: 'v159',
+    date: '2026-12-23',
+    title: 'Discrepant Serial Flag',
+    changes: [
+      { type: 'new', text: 'Serials that could not be confirmed against MDM or the AIO dashboard now show a red "Discrepant" chip next to the serial in Stock Holding, Deployed, Serial Lookup, the \u2318K search and Stock Audit. Hover the chip to see the note' },
+      { type: 'new', text: 'Stock Holding has a "Discrepant only" filter, and Serial Lookup has a Clear discrepant flag button for editors' },
+    ],
+  },
+  {
     version: 'v158',
     date: '2026-12-22',
     title: 'Pending Deployments: Clearer Selection and Fixes',

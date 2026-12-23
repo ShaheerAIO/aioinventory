@@ -206,7 +206,7 @@ These will remain in Stock Holding with no customer attached.`)) return;
       tbody.innerHTML = '<tr><td colspan="8"><div class="empty">No deployed stock found</div></td></tr>';
     } else {
       tbody.innerHTML = rows.map(r => `<tr>
-        <td style="font-family:var(--mono);font-size:11px;font-weight:500">${esc(r.serial)}</td>
+        <td style="font-family:var(--mono);font-size:11px;font-weight:500">${esc(r.serial)}${UI._.discrepantChip(r.serial)}</td>
         <td style="font-weight:500">${esc(r.product)}</td>
         <td><span class="cat-badge">${esc(r.category || '—')}</span></td>
         <td><strong>${esc(r.customer || '—')}</strong></td>
@@ -338,7 +338,7 @@ These will remain in Stock Holding with no customer attached.`)) return;
 
     const currentRows = d.current.length
       ? d.current.map(r => `<tr>
-          <td style="font-family:var(--mono);font-size:11px;font-weight:500">${esc(r.serial)}</td>
+          <td style="font-family:var(--mono);font-size:11px;font-weight:500">${esc(r.serial)}${UI._.discrepantChip(r.serial)}</td>
           <td style="font-weight:500">${esc(r.product)}</td>
           <td style="font-size:11px;color:var(--text-hint)">${fmtDateFull(r.date)}</td>
           <td style="font-size:12px">${costCell(r.cost)}</td>
@@ -347,7 +347,7 @@ These will remain in Stock Holding with no customer attached.`)) return;
 
     const pastRows = d.past.length
       ? d.past.map(r => `<tr>
-          <td style="font-family:var(--mono);font-size:11px;font-weight:500">${esc(r.serial)}</td>
+          <td style="font-family:var(--mono);font-size:11px;font-weight:500">${esc(r.serial)}${UI._.discrepantChip(r.serial)}</td>
           <td style="font-weight:500">${esc(r.product)}</td>
           <td style="font-size:11px;color:var(--text-hint)">${fmtDateFull(r.date)}</td>
           <td style="font-size:11px;color:var(--text-muted)">${esc(r.status)}</td>

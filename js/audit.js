@@ -863,7 +863,7 @@ const Audit = (() => {
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:3px;max-height:150px;overflow-y:auto;" id="audit-review-pending-list">
             ${pending.map(s=>`<div style="display:flex;align-items:center;gap:4px;background:white;border:1px solid var(--border);border-radius:4px;padding:2px 6px;">
-              <span style="font-family:var(--mono);font-size:11px;">${_esc(s)}</span>
+              <span style="font-family:var(--mono);font-size:11px;">${_esc(s)}${UI._.discrepantChip(s)}</span>
               <button class="btn-review-found" data-serial="${_esc(s)}" title="Mark as found" style="background:none;border:none;cursor:pointer;color:#4AA37B;font-size:14px;padding:0 2px;">✓</button>
               <button class="btn-review-writeoff" data-serial="${_esc(s)}" title="Write off as lost" style="background:none;border:none;cursor:pointer;color:#AC1B02;font-size:14px;padding:0 2px;">🗑</button>
             </div>`).join('')}
@@ -1246,7 +1246,7 @@ const Audit = (() => {
     // Render newest-first
     const reversed = [...all].reverse();
     logEl.innerHTML = reversed.map(({ serial, product }) =>
-      `<span title="${_esc(product)}" style="font-family:var(--mono);font-size:11px;background:var(--bg-hover,rgba(0,0,0,.04));border:1px solid var(--border);border-radius:4px;padding:2px 7px;color:var(--success-text,#4AA37B);white-space:nowrap;">${_esc(serial)}</span>`
+      `<span title="${_esc(product)}" style="font-family:var(--mono);font-size:11px;background:var(--bg-hover,rgba(0,0,0,.04));border:1px solid var(--border);border-radius:4px;padding:2px 7px;color:var(--success-text,#4AA37B);white-space:nowrap;">${_esc(serial)}${UI._.discrepantChip(serial)}</span>`
     ).join('');
   }
 

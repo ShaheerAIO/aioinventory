@@ -106,6 +106,7 @@
   bind('inv-cat-filter',   'change', () => UI.renderStockList());
   bind('inv-loc-filter',   'change', () => UI.renderStockList());
   bind('inv-status-filter','change', () => UI.renderStockList());
+  bind('inv-discrepant-filter','change', () => UI.renderStockList());
 
   bind('svc-search',      'input',  () => UI.renderServicing());
   bind('svc-flag-filter', 'change', () => UI.renderServicing());

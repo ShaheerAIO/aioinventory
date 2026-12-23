@@ -3,6 +3,7 @@
  */
 (() => {
   const { showAlert, _dlCSV, esc, _conditionLabel } = UI._;
+  const chip = s => UI._.discrepantChip(s);
 
   // ── Stock Breakdown (by product, with condition columns) ─────────────
   let _invProductFilter = ''; // product name filter set by clicking a breakdown row
@@ -133,7 +134,9 @@
           mst = r.status === statusF;
         }
       }
-      return ms && mc && ml && mst && mp;
+      const discF = document.getElementById('inv-discrepant-filter');
+      const md = !(discF && discF.checked) || DB.isSerialDiscrepant(r.serial);
+      return ms && mc && ml && mst && mp && md;
     });
   }
 
@@ -203,7 +206,7 @@
               ? (canEdit && r.status === 'in-stock'
                   ? `<span class="add-serial-cell" data-serial="${esc(r.serial)}" data-product="${esc(r.product)}" style="font-family:var(--font);color:var(--aio-purple);font-size:11px;cursor:pointer;" title="Assign a serial number to this item">+ Add serial</span>`
                   : `<span style="font-family:var(--font);color:var(--text-hint);font-style:italic;font-size:11px;">No serial</span>`)
-              : esc(r.serial)
+              : esc(r.serial) + chip(r.serial)
           }</td>
           <td style="font-weight:500">${esc(r.product)}</td>
           <td><span class="cat-badge">${esc(r.category||'—')}</span></td>

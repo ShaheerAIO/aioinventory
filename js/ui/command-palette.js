@@ -92,7 +92,7 @@ window.CommandPalette = (function () {
       const p = pill(r.info.status);
       const sub = [r.info.currentProduct, r.info.status === 'dispatched' ? r.info.deployedTo : r.info.currentLocation].filter(Boolean).join(' · ');
       return '<div class="cmdk-row' + (i === sel ? ' is-sel' : '') + '" data-i="' + i + '" data-serial="' + esc(r.serial) + '">' +
-        '<div class="cmdk-main"><div class="cmdk-serial">' + highlight(r.serial, q) + '</div><div class="cmdk-sub">' + esc(sub || '—') + '</div></div>' +
+        '<div class="cmdk-main"><div class="cmdk-serial">' + highlight(r.serial, q) + UI._.discrepantChip(r.serial) + '</div><div class="cmdk-sub">' + esc(sub || '—') + '</div></div>' +
         '<span class="cmdk-pill cmdk-pill-' + p[1] + '">' + esc(p[0]) + '</span></div>';
     }).join('') + (total > MAX ? '<div class="cmdk-more">+' + (total - MAX) + ' more</div>' : '');
     const cur = results[sel], ev = labels(cur.info.history);

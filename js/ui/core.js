@@ -220,5 +220,11 @@ const UI = { _: {} };
     .observe(document.body, { childList: true, subtree: true });
 
   Object.assign(UI, { showAlert, hideAlert, populateDataLists, downloadBackup, initSmartSelects, refreshSmartSelects });
-  Object.assign(UI._, { showAlert, populateDataLists, _dlCSV, esc, fmtDate, fmtDateFull, fmtDateTimeISO, _conditionLabel, SmartSelect, refreshSmartSelects });
+  function discrepantChip(serial) {
+    if (typeof DB === 'undefined' || !serial || !DB.isSerialDiscrepant || !DB.isSerialDiscrepant(serial)) return '';
+    const f = DB.getSerialFlag(serial) || {};
+    return `<span class="chip-discrepant" title="${esc(f.note || 'Discrepant serial')}">Discrepant</span>`;
+  }
+
+  Object.assign(UI._, { discrepantChip, showAlert, populateDataLists, _dlCSV, esc, fmtDate, fmtDateFull, fmtDateTimeISO, _conditionLabel, SmartSelect, refreshSmartSelects });
 })();
