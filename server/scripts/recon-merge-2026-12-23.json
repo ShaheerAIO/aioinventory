@@ -1,0 +1,167 @@
+{
+ "stockIn": [
+  {
+   "product": "Sunmi Sticky Printer",
+   "location": "San Jose Office",
+   "serials": [
+    "N50726AF10221",
+    "N50726AF10237",
+    "N50726AF10261",
+    "N50726AF10417",
+    "N50726AF10494",
+    "N50726AF10499",
+    "N50726AF10746",
+    "N50726AF10933",
+    "N50726AF10137",
+    "N50726AF10356",
+    "N50726AF10364",
+    "N50726AF10426",
+    "N50726AF10519",
+    "N50726AF10767",
+    "N50726AF10779",
+    "N50726AF10800",
+    "N50726AF10428",
+    "N50726AF10460",
+    "N50726AF10739",
+    "N50726AF10790",
+    "N50726AF10799",
+    "N50726AF10806",
+    "N50726AF10196",
+    "N50726AF10206",
+    "N50726AF10293",
+    "N50726AF10319",
+    "N50726AF10341",
+    "N50726AF10371",
+    "N50726AF10455",
+    "N50726AF10756",
+    "N50726AF10239",
+    "N50726AF10288",
+    "N50726AF10304",
+    "N50726AF10314",
+    "N50726AF10350",
+    "N50726AF10352",
+    "N50726AF10414",
+    "N50726AF10596",
+    "N50726AF10836",
+    "N50726AF10683"
+   ],
+   "discrepant": false
+  },
+  {
+   "product": "Sunmi 80mm Kitchen Cloud Printer",
+   "location": "San Jose Office",
+   "serials": [
+    "N439263P11074",
+    "N439263P10986",
+    "N439263P11092",
+    "N439263P10967",
+    "N439263P11248",
+    "N439263P11041",
+    "N439263P10933",
+    "N439263P11036",
+    "N439263P11011",
+    "N439263P11845",
+    "N439263P11715",
+    "N439263P11649",
+    "N439263P10089",
+    "N439263P11862",
+    "N439263P11877",
+    "N439263P11925",
+    "N439263P11216",
+    "N439263P11436",
+    "N439263P10147",
+    "N439263P11296",
+    "N439263P11304",
+    "N439263P10627",
+    "N439263P11764",
+    "N439263P11776",
+    "N439263P11779",
+    "N439263P11781",
+    "N439263P11786",
+    "N439263P10186"
+   ],
+   "discrepant": true
+  },
+  {
+   "product": "Sunmi D2s KDS",
+   "location": "San Jose Office",
+   "serials": [
+    "DK18261S40833",
+    "DK18261T40099",
+    "DK18261T40137",
+    "DK18261T40163",
+    "DK18261S40541",
+    "DK18261S40545",
+    "DK18261S40581",
+    "DK18261S40582",
+    "DK18261S40590",
+    "DK18261S40662",
+    "DK18261S40683",
+    "DK18261S40726",
+    "DK18261S40832",
+    "DK18261S40749",
+    "DK18261S40763",
+    "DK18261S40789",
+    "DK18261S40801",
+    "DK18261S40823",
+    "DK18261S40857",
+    "DK18261S40904",
+    "DK18261T40053",
+    "DK18261T40075",
+    "DK18261T40076",
+    "DK18261T40081"
+   ],
+   "discrepant": true
+  }
+ ],
+ "stockOutToCustomer": [
+  {
+   "customer": "Flights Las Vegas (4)",
+   "serials": [
+    "AT070AABU00655",
+    "AT070AABU00703",
+    "AT070AABU00864"
+   ],
+   "fromStatus": "in-stock at San Jose Office"
+  }
+ ],
+ "changeCustomer": [
+  {
+   "from": "Little Arabia",
+   "to": "Choco Crepe (2001)",
+   "serials": [
+    "DK19256F40498",
+    "AK270AABU00042"
+   ]
+  }
+ ],
+ "renameSerial": [
+  {
+   "from": "ADRB0AAPQ00005",
+   "to": "ADRB0AAPQ0005"
+  }
+ ],
+ "returnFromCustomer": [
+  {
+   "customer": "Mission Hill Creamery",
+   "toLocation": "San Jose Office",
+   "serials": [
+    "1C6A1B7CCE4A",
+    "DK19256G40487",
+    "NS-KIOSKADY-1774912297526-4",
+    "9041B27691CB",
+    "N439257311370",
+    "NS-KIOSKBAS-1782255875895-1",
+    "174253988360",
+    "NS-AIOKIOSK-1774889240023-4"
+   ]
+  }
+ ],
+ "markLost": [
+  {
+   "serial": "000168254080961",
+   "customer": "Mission Hill Creamery",
+   "note": "Lost (per Aby Trujillo, Dec 23 2026)"
+  }
+ ]
+}
