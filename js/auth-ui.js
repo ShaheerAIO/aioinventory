@@ -14,7 +14,22 @@ const AuthUI = (() => {
     <rect x="1"  y="12" width="10" height="10" fill="#00A4EF"/>
     <rect x="12" y="12" width="10" height="10" fill="#FFB900"/></svg>`;
 
+  // The stage site (server AUTH_MODE=password) has this form instead of Microsoft
+  const PASSWORD_FORM = `
+          <form id="login-form">
+            <div class="form-group" style="margin-bottom:12px;">
+              <label class="form-label" for="login-username">Username</label>
+              <input class="fi" id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus />
+            </div>
+            <div class="form-group" style="margin-bottom:18px;">
+              <label class="form-label" for="login-password">Password</label>
+              <input class="fi" id="login-password" name="password" type="password" autocomplete="current-password" required />
+            </div>
+            <button class="btn btn-primary login-btn" id="btn-password-login" type="submit">Sign in</button>
+          </form>`;
+
   function showLoginScreen() {
+    const passwordMode = Auth.getAuthMode() === 'password';
     const fallback = new URLSearchParams(location.search).get('signin') === 'fallback';
 
     document.body.innerHTML = `
@@ -25,6 +40,7 @@ const AuthUI = (() => {
             <div class="login-logo-label">Inventory System</div>
           </div>
           <div id="login-error" class="login-error" style="display:none;"></div>
+          ${passwordMode ? PASSWORD_FORM : `
           <button class="btn btn-primary login-btn" id="btn-ms-login" style="display:flex;align-items:center;justify-content:center;gap:10px;">
             ${MS_MARK}<span>Sign in with Microsoft</span>
           </button>
@@ -32,7 +48,7 @@ const AuthUI = (() => {
             <div style="margin:22px 0 14px;border-top:1px solid var(--border);padding-top:18px;">
               <div style="font-size:11px;font-weight:700;color:var(--text-hint);text-transform:uppercase;letter-spacing:.06em;margin-bottom:12px;">Break-glass admin sign-in</div>
               <button class="btn btn-ghost login-btn" id="login-btn">Sign in with password</button>
-            </div>` : ''}
+            </div>` : ''}`}
           <div class="login-footer">AIO App Inventory · Authorised users only</div>
         </div>
       </div>`;
@@ -57,6 +73,12 @@ const AuthUI = (() => {
           'Sign-in was cancelled.',
         'sign-in-off':
           'Sign-in is not switched on for this server yet.',
+        'wrong-login':
+          'Wrong username or password.',
+        'too-many-attempts':
+          'Too many failed attempts. Please wait 15 minutes and try again.',
+        'server-unreachable':
+          'Could not reach the server. Check your connection and try again.',
       };
       const msg = known[code] || 'Sign in failed. Please try again, or contact an administrator if this continues.';
       return `${msg} (${code})`;
@@ -65,6 +87,26 @@ const AuthUI = (() => {
     // Surface a redirect that failed after we were bounced back to this page
     const redirectErr = Auth.getRedirectError && Auth.getRedirectError();
     if (redirectErr) showError(describe(redirectErr));
+
+    if (passwordMode) {
+      document.getElementById('login-form').addEventListener('submit', async ev => {
+        ev.preventDefault();
+        const btn = document.getElementById('btn-password-login');
+        const password = document.getElementById('login-password');
+        btn.textContent = 'Signing in...';
+        btn.disabled = true;
+        try {
+          await Auth.signInWithPassword(document.getElementById('login-username').value, password.value);
+          window.location.reload();
+        } catch (e) {
+          btn.textContent = 'Sign in';
+          btn.disabled = false;
+          showError(describe(e));
+          password.select();
+        }
+      });
+      return;
+    }
 
     document.getElementById('btn-ms-login').addEventListener('click', async () => {
       const btn = document.getElementById('btn-ms-login');

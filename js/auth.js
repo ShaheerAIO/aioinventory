@@ -14,6 +14,7 @@
  * unlisted ?signin=fallback URL — see AWS-SETUP.md.
  *
  * Local development (server AUTH_MODE=dev) skips Cognito: you type an email.
+ * The stage site (server AUTH_MODE=password) has one username and password instead.
  */
 const Auth = (() => {
 
@@ -55,6 +56,7 @@ const Auth = (() => {
     const t = _readTokens();
     if (!t) return null;
     if (_cfg.authMode === 'dev' || (t.exp - Date.now()) > 5 * 60 * 1000) return t.idToken;
+    if (_cfg.authMode === 'password') return t.exp > Date.now() ? t.idToken : null;   // no refresh: sign in again
     if (!t.refreshToken) return null;
     if (!_refreshing) {
       _refreshing = _tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken })
@@ -175,6 +177,7 @@ const Auth = (() => {
   }
 
   function getRedirectError() { return _redirectError; }
+  function getAuthMode() { return _cfg?.authMode; }
   function getUser()    { return _currentUser; }
   function getProfile() { return _userProfile; }
   // superadmin = admin + may rewrite any property of any unit (see UI super-edit)
@@ -213,6 +216,21 @@ const Auth = (() => {
     return _redirectToCognito(null);
   }
 
+  // The stage site's one login (server AUTH_MODE=password)
+  async function signInWithPassword(username, password) {
+    const fail = code => { const e = new Error('Sign-in failed'); e.code = code; throw e; };
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }).catch(() => fail('server-unreachable'));
+    if (res.status === 401) fail('wrong-login');
+    if (res.status === 429) fail('too-many-attempts');
+    if (!res.ok) fail('login-' + res.status);
+    const { token, exp } = await res.json();
+    _saveTokens({ idToken: token, exp: exp * 1000 });
+  }
+
   async function signOut() {
     _clearTokens();
     if (_cfg && _cfg.authMode === 'cognito') {
@@ -223,7 +241,7 @@ const Auth = (() => {
     window.location.reload();
   }
 
-  return { init, onReady, getUser, getProfile, getIdToken, api, apiJSON, isSuperAdmin, isAdmin, canEdit, can, PERMS, getName, getRedirectError, signInWithMicrosoft, signInBreakGlass, signOut };
+  return { init, onReady, getUser, getProfile, getIdToken, api, apiJSON, isSuperAdmin, isAdmin, canEdit, can, PERMS, getName, getRedirectError, getAuthMode, signInWithMicrosoft, signInBreakGlass, signInWithPassword, signOut };
 })();
 
 // ── User Management (admin only — the server enforces who may change what) ──

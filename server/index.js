@@ -7,9 +7,11 @@
  *   DATABASE_URL            Postgres connection string, or the standard PGHOST/PGUSER/PGPASSWORD/PGDATABASE
  *   DB_SSL_CA               path to a CA bundle: connect with TLS, verifying the server (RDS)
  *   PORT                    default 8080
- *   APP_ENV                 production | preview | local — anything but production shows a banner
+ *   APP_ENV                 production | stage | preview | local — anything but production shows a banner
  *   AUTH_MODE               cognito (default) | dev (local only) | off (nobody can sign in yet)
+ *                           | password (the stage site: one super admin; refused when APP_ENV=production)
  *   COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, COGNITO_DOMAIN, COGNITO_IDP_NAME, BREAKGLASS_USERNAME
+ *   STAGE_LOGIN_USERNAME, STAGE_LOGIN_PASSWORD   the AUTH_MODE=password login; password 16+ characters
  *   HUBSPOT_SYNC_ENABLED=1  run the nightly HubSpot sync here (leave off while Firebase still runs it)
  *   plus the functions' secrets: HUBSPOT_TOKEN, MANUAL_TRIGGER_KEY, METRICS_KEY, ANTHROPIC_API_KEY,
  *   AIO_DASHBOARD_USERNAME, AIO_DASHBOARD_PASSWORD, UNIFI_API_KEY
@@ -34,6 +36,39 @@ function dbConfig(env) {
 }
 const MAX_UPLOAD = 25 * 1024 * 1024;
 
+// ── Password sign-in (AUTH_MODE=password only) ──────────────────────────────
+const LOGIN_FAILURES = 10, LOGIN_WINDOW = 15 * 60 * 1000, LOGIN_ADDRESSES = 10000;
+
+function loginRoute(auth) {
+  const failures = new Map();   // address → { n, until }, oldest window first
+
+  // The load balancer appends the address it saw to X-Forwarded-For, so only the last
+  // entry can be trusted; the caller can write anything before it (and so set req.ip).
+  const clientAddress = req => (req.get('X-Forwarded-For') || '').split(',').pop().trim() || req.socket.remoteAddress;
+
+  return (req, res) => {
+    const now = Date.now();
+    for (const [a, f] of failures) { if (f.until > now) break; failures.delete(a); }
+
+    const address = clientAddress(req);
+    const seen = failures.get(address);
+    if (seen && seen.n >= LOGIN_FAILURES) {
+      res.set('Retry-After', String(Math.ceil((seen.until - now) / 1000)));
+      return res.status(429).json({ error: 'Too many attempts' });
+    }
+    const { username, password } = req.body || {};
+    const session = auth.login(username, password);
+    if (session) return res.json(session);
+
+    if (seen) seen.n++;
+    else {
+      if (failures.size >= LOGIN_ADDRESSES) failures.delete(failures.keys().next().value);
+      failures.set(address, { n: 1, until: now + LOGIN_WINDOW });
+    }
+    res.status(401).json({ error: 'Wrong username or password' });
+  };
+}
+
 function createApp({ store, auth, functions, env = process.env, events }) {
   const app = express();
   app.disable('x-powered-by');
@@ -43,13 +78,14 @@ function createApp({ store, auth, functions, env = process.env, events }) {
 
   // One CloudWatch line per request to the API, functions, MDM API and files (not the page's
   // static files). No query strings (hubspotSyncManual's key rides there) and no file tokens.
+  const who = auth.mode === 'password' ? 'uid' : 'email';   // the stage email contains the login's username
   app.use((req, res, next) => {
     const m = /^\/(api|fn|mdm|files)\//.exec(req.path);
     if (!m) return next();
     const t = Date.now();
     const where = m[1] === 'files' ? '/files/…' : req.path;
     res.on('close', () => console.log(
-      `${req.method} ${where} ${res.statusCode} ${Date.now() - t}ms ${req.ident ? req.ident.email : '-'}`));
+      `${req.method} ${where} ${res.statusCode} ${Date.now() - t}ms ${req.ident ? req.ident[who] : '-'}`));
     next();
   });
 
@@ -65,6 +101,13 @@ function createApp({ store, auth, functions, env = process.env, events }) {
       domain: env.COGNITO_DOMAIN, clientId: env.COGNITO_CLIENT_ID, idpName: env.COGNITO_IDP_NAME,
     },
   }));
+
+  if (auth.mode === 'password') {
+    // A body that can't be parsed is answered here: the app's error handler would log
+    // the error, and a JSON parse error carries the raw body — the password.
+    app.post('/api/login', express.json({ limit: '4kb' }), loginRoute(auth),
+      (err, req, res, next) => res.status(400).json({ error: 'Bad request' }));
+  }
 
   // Uploaded documents: the token in the URL is the secret, as with Firebase download URLs
   app.get('/files/:token/:name', async (req, res) => {
@@ -277,6 +320,12 @@ async function main() {
   const pool = new Pool({ ...dbConfig(env), max: 10 });
   const store = createStore(pool);
   await store.init();
+  if (auth.mode === 'password') {
+    // First sign-in only ever makes a view-only profile, so the stage login's is written here
+    const { uid, email, name } = auth.stageAdmin;
+    const createdAt = (await store.getUser(uid))?.createdAt || new Date().toISOString();
+    await store.putUser(uid, { name, email, role: 'superadmin', createdAt });
+  }
   const functions = loadFunctions(store, auth);
   const events = new Set();
   listen(dbConfig(env), events);

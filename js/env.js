@@ -23,6 +23,8 @@ const ENV = (() => {
   function _banner(appEnv) {
     const text = appEnv === 'local'
       ? 'LOCAL — development database on this computer'
+      : appEnv === 'stage'
+      ? 'STAGE — a copy of the data; changes here do not affect the real inventory'
       : 'AWS PREVIEW — a copy of the data; changes here do not affect the real inventory';
     const show = () => {
       const b = document.createElement('div');
