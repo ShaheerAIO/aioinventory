@@ -7,11 +7,11 @@
  *   DATABASE_URL            Postgres connection string, or the standard PGHOST/PGUSER/PGPASSWORD/PGDATABASE
  *   DB_SSL_CA               path to a CA bundle: connect with TLS, verifying the server (RDS)
  *   PORT                    default 8080
- *   APP_ENV                 production | stage | preview | local — anything but production shows a banner
+ *   APP_ENV                 production | dev | preview | local — anything but production shows a banner
  *   AUTH_MODE               cognito (default) | dev (local only) | off (nobody can sign in yet)
- *                           | password (the stage site: one super admin; refused when APP_ENV=production)
+ *                           | password (the dev site: one super admin; refused when APP_ENV=production)
  *   COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID, COGNITO_DOMAIN, COGNITO_IDP_NAME, BREAKGLASS_USERNAME
- *   STAGE_LOGIN_USERNAME, STAGE_LOGIN_PASSWORD   the AUTH_MODE=password login; password 16+ characters
+ *   DEV_LOGIN_USERNAME, DEV_LOGIN_PASSWORD   the AUTH_MODE=password login; password 16+ characters
  *   HUBSPOT_SYNC_ENABLED=1  run the nightly HubSpot sync here (leave off while Firebase still runs it)
  *   plus the functions' secrets: HUBSPOT_TOKEN, MANUAL_TRIGGER_KEY, METRICS_KEY, ANTHROPIC_API_KEY,
  *   AIO_DASHBOARD_USERNAME, AIO_DASHBOARD_PASSWORD, UNIFI_API_KEY
@@ -78,7 +78,7 @@ function createApp({ store, auth, functions, env = process.env, events }) {
 
   // One CloudWatch line per request to the API, functions, MDM API and files (not the page's
   // static files). No query strings (hubspotSyncManual's key rides there) and no file tokens.
-  const who = auth.mode === 'password' ? 'uid' : 'email';   // the stage email contains the login's username
+  const who = auth.mode === 'password' ? 'uid' : 'email';   // the dev email contains the login's username
   app.use((req, res, next) => {
     const m = /^\/(api|fn|mdm|files)\//.exec(req.path);
     if (!m) return next();
@@ -321,8 +321,8 @@ async function main() {
   const store = createStore(pool);
   await store.init();
   if (auth.mode === 'password') {
-    // First sign-in only ever makes a view-only profile, so the stage login's is written here
-    const { uid, email, name } = auth.stageAdmin;
+    // First sign-in only ever makes a view-only profile, so the dev login's is written here
+    const { uid, email, name } = auth.siteAdmin;
     const createdAt = (await store.getUser(uid))?.createdAt || new Date().toISOString();
     await store.putUser(uid, { name, email, role: 'superadmin', createdAt });
   }

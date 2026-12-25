@@ -9,8 +9,8 @@
  * AUTH_MODE=dev accepts unsigned "dev:" tokens for local development. It refuses
  * to start when NODE_ENV=production.
  * AUTH_MODE=off refuses everyone — for a deployment whose Cognito pool isn't ready.
- * AUTH_MODE=password is the stage site: one super admin, STAGE_LOGIN_USERNAME and
- * STAGE_LOGIN_PASSWORD (16+ characters), no Cognito. login() issues a 12-hour HS256
+ * AUTH_MODE=password is the dev site: one super admin, DEV_LOGIN_USERNAME and
+ * DEV_LOGIN_PASSWORD (16+ characters), no Cognito. login() issues a 12-hour HS256
  * JWT signed with a key derived from the password, so sessions survive a restart and
  * changing the password ends them all. It refuses to start when APP_ENV=production
  * (not NODE_ENV, which is 'production' in every container).
@@ -20,14 +20,14 @@ const crypto = require('crypto');
 const SESSION_SECONDS = 12 * 60 * 60;
 
 function createPasswordLogin(env) {
-  const { STAGE_LOGIN_USERNAME: username, STAGE_LOGIN_PASSWORD: password } = env;
+  const { DEV_LOGIN_USERNAME: username, DEV_LOGIN_PASSWORD: password } = env;
   if (env.APP_ENV === 'production') throw new Error('AUTH_MODE=password is not allowed with APP_ENV=production');
-  if (!username) throw new Error('STAGE_LOGIN_USERNAME is not set');
-  if (!password) throw new Error('STAGE_LOGIN_PASSWORD is not set');
-  if (password.length < 16) throw new Error('STAGE_LOGIN_PASSWORD must be at least 16 characters');
+  if (!username) throw new Error('DEV_LOGIN_USERNAME is not set');
+  if (!password) throw new Error('DEV_LOGIN_PASSWORD is not set');
+  if (password.length < 16) throw new Error('DEV_LOGIN_PASSWORD must be at least 16 characters');
 
-  const ident = { uid: 'stage-superadmin', email: `${username}@stage.invalid`, name: 'Stage admin' };
-  const key = crypto.scryptSync(password, 'aio-inventory stage session v1', 32);
+  const ident = { uid: 'site-superadmin', email: `${username}@dev.invalid`, name: 'Dev admin' };
+  const key = crypto.scryptSync(password, 'aio-inventory dev session v1', 32);
   const sha256 = s => crypto.createHash('sha256').update(s).digest();
   const wantUser = sha256(username), wantPass = sha256(password);
   const encode = o => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -109,7 +109,7 @@ function createAuth(env = process.env) {
 
   return {
     mode, dev, verify, fromRequest,
-    ...(passwordLogin && { login: passwordLogin.login, stageAdmin: passwordLogin.ident }),
+    ...(passwordLogin && { login: passwordLogin.login, siteAdmin: passwordLogin.ident }),
   };
 }
 

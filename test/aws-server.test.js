@@ -2,7 +2,7 @@
 // first-sign-in profile resolution, dev sign-in staying out of production
 // (server/auth.js), and the shim that runs functions/index.js on Postgres
 // (server/functions-shim.js) — all against fakes, no database needed. Also the
-// stage site's password sign-in, with POST /api/login on a real local port.
+// dev site's password sign-in, with POST /api/login on a real local port.
 //
 // With TEST_DATABASE_URL set (an empty, throwaway Postgres), it also runs the
 // store against it: append dedupe, record upsert/remove, change versions.
@@ -115,38 +115,38 @@ function fakeDb(users, pendingUsers) {
   eq('anything else → nobody', [await dev.verify('eyJhbGciOi.x.y'), await dev.verify(''), await dev.verify('dev:%%%')], [null, null, null]);
 
   console.log('Password sign-in (AUTH_MODE=password)');
-  const PW = 'correct-horse-battery', stageEnv = { AUTH_MODE: 'password', APP_ENV: 'stage', NODE_ENV: 'production', STAGE_LOGIN_USERNAME: 'boss', STAGE_LOGIN_PASSWORD: PW };
-  const refuses = env => { try { createAuth({ ...stageEnv, ...env }); return null; } catch (e) { return e.message; } };
-  eq('starts on stage, where NODE_ENV is production', refuses({}), null);
+  const PW = 'correct-horse-battery', siteEnv = { AUTH_MODE: 'password', APP_ENV: 'dev', NODE_ENV: 'production', DEV_LOGIN_USERNAME: 'boss', DEV_LOGIN_PASSWORD: PW };
+  const refuses = env => { try { createAuth({ ...siteEnv, ...env }); return null; } catch (e) { return e.message; } };
+  eq('starts on dev, where NODE_ENV is production', refuses({}), null);
   eq('refuses to start with APP_ENV=production', /APP_ENV=production/.test(refuses({ APP_ENV: 'production' })), true);
-  eq('needs a username', /STAGE_LOGIN_USERNAME/.test(refuses({ STAGE_LOGIN_USERNAME: '' })), true);
-  eq('needs a password', /STAGE_LOGIN_PASSWORD/.test(refuses({ STAGE_LOGIN_PASSWORD: undefined })), true);
-  eq('needs 16 characters', [/16/.test(refuses({ STAGE_LOGIN_PASSWORD: 'x'.repeat(15) })), refuses({ STAGE_LOGIN_PASSWORD: 'x'.repeat(16) })], [true, null]);
+  eq('needs a username', /DEV_LOGIN_USERNAME/.test(refuses({ DEV_LOGIN_USERNAME: '' })), true);
+  eq('needs a password', /DEV_LOGIN_PASSWORD/.test(refuses({ DEV_LOGIN_PASSWORD: undefined })), true);
+  eq('needs 16 characters', [/16/.test(refuses({ DEV_LOGIN_PASSWORD: 'x'.repeat(15) })), refuses({ DEV_LOGIN_PASSWORD: 'x'.repeat(16) })], [true, null]);
 
-  const pw = createAuth(stageEnv);
-  const STAGE = { uid: 'stage-superadmin', email: 'boss@stage.invalid', name: 'Stage admin' };
+  const pw = createAuth(siteEnv);
+  const SITE = { uid: 'site-superadmin', email: 'boss@dev.invalid', name: 'Dev admin' };
   const good = pw.login('boss', PW);
   const [h64, p64, sig] = good.token.split('.');
   const enc = o => Buffer.from(JSON.stringify(o)).toString('base64url'), dec = t => JSON.parse(Buffer.from(t, 'base64url').toString());
   const { iat, exp, ...who } = dec(p64);
-  eq('good login → a 12-hour token', [who, exp - iat, good.exp === exp], [{ sub: STAGE.uid, email: STAGE.email, name: STAGE.name }, 12 * 3600, true]);
-  eq('...which is accepted', await pw.verify(good.token), STAGE);
-  eq('...also after a restart', await createAuth(stageEnv).verify(good.token), STAGE);
+  eq('good login → a 12-hour token', [who, exp - iat, good.exp === exp], [{ sub: SITE.uid, email: SITE.email, name: SITE.name }, 12 * 3600, true]);
+  eq('...which is accepted', await pw.verify(good.token), SITE);
+  eq('...also after a restart', await createAuth(siteEnv).verify(good.token), SITE);
   eq('wrong username → null', pw.login('Boss', PW), null);
   eq('wrong password → null', pw.login('boss', PW + 'x'), null);
   eq('anything but strings → null', [pw.login(), pw.login(['boss'], [PW]), pw.login({}, 1), pw.login('boss', null)], [null, null, null, null]);
-  eq('a different password rejects the old token', await createAuth({ ...stageEnv, STAGE_LOGIN_PASSWORD: PW + '2' }).verify(good.token), null);
+  eq('a different password rejects the old token', await createAuth({ ...siteEnv, DEV_LOGIN_PASSWORD: PW + '2' }).verify(good.token), null);
   eq('tampered payload → nobody', await pw.verify([h64, enc({ ...dec(p64), exp: exp + 1 }), sig].join('.')), null);
   eq('tampered signature → nobody', await pw.verify([h64, p64, (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1)].join('.')), null);
   // Signed with the real key, so only the check being tested can refuse it
-  const key = crypto.scryptSync(PW, 'aio-inventory stage session v1', 32);
+  const key = crypto.scryptSync(PW, 'aio-inventory dev session v1', 32);
   const forge = (h, p) => { const b = enc(h) + '.' + enc(p); return b + '.' + crypto.createHmac('sha256', key).update(b).digest('base64url'); };
   const HS = { alg: 'HS256', typ: 'JWT' };
-  eq('(the forging helper makes a valid token)', await pw.verify(forge(HS, dec(p64))), STAGE);
+  eq('(the forging helper makes a valid token)', await pw.verify(forge(HS, dec(p64))), SITE);
   eq('alg none → nobody', [await pw.verify(enc({ alg: 'none' }) + '.' + p64 + '.'), await pw.verify(forge({ alg: 'none' }, dec(p64)))], [null, null]);
   eq('any other alg → nobody', [await pw.verify(forge({ alg: 'hs256' }, dec(p64))), await pw.verify(forge({}, dec(p64)))], [null, null]);
   eq('expired → nobody', await pw.verify(forge(HS, { ...dec(p64), exp: Math.floor(Date.now() / 1000) - 1 })), null);
-  eq('no usable exp → nobody', [await pw.verify(forge(HS, { sub: STAGE.uid })), await pw.verify(forge(HS, { sub: STAGE.uid, exp: '9999999999' }))], [null, null]);
+  eq('no usable exp → nobody', [await pw.verify(forge(HS, { sub: SITE.uid })), await pw.verify(forge(HS, { sub: SITE.uid, exp: '9999999999' }))], [null, null]);
   eq('someone else as sub → nobody', await pw.verify(forge(HS, { ...dec(p64), sub: 'cog-1' })), null);
   const garbage = ['', null, undefined, 42, {}, 'x', '..', 'a.b.c', '%.%.%', good.token + '.x', h64 + '.' + p64, devTok, forge(null, null), forge(HS, null)];
   eq('garbage → nobody, never a throw', await Promise.all(garbage.map(t => pw.verify(t))), garbage.map(() => null));
@@ -188,7 +188,7 @@ function fakeDb(users, pendingUsers) {
   } finally {
     Date.now = realNow; console.log = realLog; console.error = realError; site.close();
   }
-  eq('POST /api/login → 200 { token, exp }', [got.right.status, Object.keys(got.right.body), await pw.verify(got.right.body.token)], [200, ['token', 'exp'], STAGE]);
+  eq('POST /api/login → 200 { token, exp }', [got.right.status, Object.keys(got.right.body), await pw.verify(got.right.body.token)], [200, ['token', 'exp'], SITE]);
   eq('...and the token gets past the /api sign-in check', got.signedIn.status, 404);
   eq('wrong login → 401 { error }', [got.wrong.status, Object.keys(got.wrong.body)], [401, ['error']]);
   eq('missing or non-string fields → 401', got.odd, [401, 401, 401, 401, 401]);
@@ -200,9 +200,9 @@ function fakeDb(users, pendingUsers) {
   eq('no X-Forwarded-For → counted by socket address', got.socket, [...Array(10).fill(401), 429]);
   eq('requests were logged, without password, username or token', [logged.length > 0, logged.some(l => l.includes(PW) || l.includes('boss') || l.includes(got.right.body.token))], [true, false]);
 
-  const cognito = createAuth({ COGNITO_USER_POOL_ID: 'us-east-1_abcdefghi', COGNITO_CLIENT_ID: 'c', COGNITO_IDP_NAME: 'Entra', STAGE_LOGIN_USERNAME: 'boss', STAGE_LOGIN_PASSWORD: PW });
+  const cognito = createAuth({ COGNITO_USER_POOL_ID: 'us-east-1_abcdefghi', COGNITO_CLIENT_ID: 'c', COGNITO_IDP_NAME: 'Entra', DEV_LOGIN_USERNAME: 'boss', DEV_LOGIN_PASSWORD: PW });
   eq('Cognito mode has no password login', [cognito.mode, cognito.login], ['cognito', undefined]);
-  const signedOut = await serve(cognito), signedIn = await serve({ mode: 'cognito', fromRequest: async () => STAGE });
+  const signedOut = await serve(cognito), signedIn = await serve({ mode: 'cognito', fromRequest: async () => SITE });
   console.log = () => {};
   const absent = [await signedOut.post(RIGHT), await signedIn.post(RIGHT)];
   console.log = realLog; signedOut.close(); signedIn.close();

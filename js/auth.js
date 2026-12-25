@@ -14,7 +14,7 @@
  * unlisted ?signin=fallback URL — see AWS-SETUP.md.
  *
  * Local development (server AUTH_MODE=dev) skips Cognito: you type an email.
- * The stage site (server AUTH_MODE=password) has one username and password instead.
+ * The dev site (server AUTH_MODE=password) has one username and password instead.
  */
 const Auth = (() => {
 
@@ -216,7 +216,7 @@ const Auth = (() => {
     return _redirectToCognito(null);
   }
 
-  // The stage site's one login (server AUTH_MODE=password)
+  // The dev site's one login (server AUTH_MODE=password)
   async function signInWithPassword(username, password) {
     const fail = code => { const e = new Error('Sign-in failed'); e.code = code; throw e; };
     const res = await fetch('/api/login', {

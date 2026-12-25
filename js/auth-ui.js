@@ -14,7 +14,7 @@ const AuthUI = (() => {
     <rect x="1"  y="12" width="10" height="10" fill="#00A4EF"/>
     <rect x="12" y="12" width="10" height="10" fill="#FFB900"/></svg>`;
 
-  // The stage site (server AUTH_MODE=password) has this form instead of Microsoft
+  // The dev site (server AUTH_MODE=password) has this form instead of Microsoft
   const PASSWORD_FORM = `
           <form id="login-form">
             <div class="form-group" style="margin-bottom:12px;">
