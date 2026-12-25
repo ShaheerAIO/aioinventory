@@ -64,6 +64,75 @@ Firebase and AWS share one copy of that code while both are live.
 The admin later gave IAM user `shaheer_hasnain` Cognito and Route 53 access, so the two
 asks below were done from the CLI with the settings described.
 
+## Dev site
+
+**https://inventory-dev.internal.dev.aioapp.com**, live since 2026-12-24. A separate copy of the
+app for testing the `dev` branch. Everything is tagged `Project=aio-inventory`, `Environment=dev`.
+
+Flow: work on branch `dev`, deploy it to the dev site, test, then merge `dev` into `aws`
+(production, kept clean) only when asked. Pushing a branch deploys nothing; deploys are manual.
+
+### What exists
+
+- ECS service and task definition family `aio-inventory-dev` in cluster `aio-internal`
+- Images in the shared ECR repo `aio-inventory`, tagged `dev-<short sha>` (first: `dev-e04e6a5`)
+- Log group `/ecs/aio-inventory-dev` (30 days), target group `aio-inventory-dev-tg`,
+  listener rule priority **301**, its own DNS record
+- Security groups `aio-inventory-dev-svc` and `aio-inventory-dev-db`; dev cannot reach the
+  production database
+- RDS `aio-inventory-dev-db` (db.t4g.micro, 1-day backups, no deletion protection); its own
+  password is in secret `aio-inventory-dev/db`
+- Data: a one-time point-in-time copy of production taken 2026-12-24, not kept in sync.
+  **It holds real data.**
+
+### Sign-in
+
+No Cognito or Entra. `AUTH_MODE=password` with `APP_ENV=dev`: one super admin, whose username and
+password are in secret `aio-inventory-dev/login` (`DEV_LOGIN_USERNAME`, `DEV_LOGIN_PASSWORD`,
+16+ characters). The server refuses this mode when `APP_ENV=production`.
+
+- Sessions last 12 hours. 10 failed attempts from one address in 15 minutes locks that address
+  out for the rest of the window.
+- The super admin's `users` row is written at server start, so restart the service after
+  replacing the `users` table.
+- To change the password: update the secret, then force a new deployment. That signs everyone out.
+- Copy the password without showing it:
+
+```bash
+creds exec -- aws secretsmanager get-secret-value --secret-id aio-inventory-dev/login --query SecretString --output text | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"], end="")' | pbcopy
+```
+
+### Outside services
+
+- `HUBSPOT_TOKEN` and `ANTHROPIC_API_KEY` come from production's `aio-inventory/functions`, so
+  Forecast, HubSpot search/docs and PO import work.
+- **The HubSpot token is the live one. NEVER set `HUBSPOT_SYNC_ENABLED` or `MANUAL_TRIGGER_KEY`
+  on dev**: the sync writes to the real HubSpot.
+- The AIO dashboard login, `UNIFI_API_KEY` and `MDM_API_KEY` are left out on purpose, so Map
+  Devices, churn, Buddy Access, Networking and `/mdm/v1` do not work there. **Never add the
+  dashboard login**: it writes to the real dashboard.
+
+### Deploying to dev
+
+From a clean `dev` checkout (`git status`; the image is built from the working folder):
+
+```bash
+export AWS_REGION=us-west-2
+REGISTRY=962100273472.dkr.ecr.us-west-2.amazonaws.com
+IMAGE=$REGISTRY/aio-inventory:dev-$(git rev-parse --short HEAD)
+aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+docker build --platform linux/amd64 -t $IMAGE .
+docker push $IMAGE
+# New revision: the current one with the new image
+aws ecs describe-task-definition --task-definition aio-inventory-dev --query taskDefinition |
+  jq --arg image "$IMAGE" '.containerDefinitions[0].image = $image
+    | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)' > taskdef.json
+aws ecs register-task-definition --cli-input-json file://taskdef.json \
+  --tags key=Project,value=aio-inventory key=Environment,value=dev
+aws ecs update-service --cluster aio-internal --service aio-inventory-dev --task-definition aio-inventory-dev
+rm taskdef.json
+```
+
 ## Asks for the AIO tech team
 
 ### 1. DNS record

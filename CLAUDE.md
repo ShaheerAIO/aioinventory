@@ -91,22 +91,20 @@ replaces Firebase Auth. See `AWS-SETUP.md`. Key points:
   `firebase-functions`/`firebase-admin`; endpoints are `/fn/<name>`. Keep `functions/` Firebase-compatible
   until Firebase is retired.
 - `Auth.getIdToken()` / `Auth.api()` / `Auth.apiJSON()` attach the Cognito ID token to server calls.
+- Dev site: `AUTH_MODE=password` (a real username and password; `AUTH_MODE=dev` below is local only, with no password).
 - Local: `AUTH_MODE=dev` (email prompt, refused when `NODE_ENV=production`). Data copy:
   `server/scripts/import-firebase.js` (reads Firebase only, verifies stock figures match).
 - `/mdm/v1` (`server/mdm-api.js`): read-only API for the MDM team, `Authorization: Bearer $MDM_API_KEY`, fail closed; data from `computeSerialRecords` / `computeIncoming` in `functions/inventoryStats.js`.
 - Tests: `node test/aws-server.test.js` (set `TEST_DATABASE_URL` to an empty Postgres to include the store).
 
-## Stage sandbox
-`js/env.js` (`ENV`) picks the backend by hostname: only `aioinventory.vercel.app` uses production
-(`aio-inventory-b9b29`); every other host — `https://aioinventory-stage.vercel.app` (the `stage` branch),
-other previews, localhost — uses the sandbox Firebase project `aio-inventory-stage`, seeded once with a
-copy of production (2026-11-20, not kept in sync). Firebase config and Cloud Function URLs come from
-`ENV.firebase` / `ENV.functionsBase`; never hardcode the production project again. `vercel.json` routes
-`/__/auth` to the matching project by host. Stage deploys only the read-only functions
-(`hubspotCompanySearch`, `hubspotCompanyDocs`, `hardwareForecast`, `poImport`) —
-**never deploy `aioDevices`, `aioBuddyAccess` or the HubSpot sync to stage**; they write to real systems:
-`firebase deploy --only functions:hubspotCompanySearch,functions:hubspotCompanyDocs,functions:hardwareForecast,functions:poImport --project aio-inventory-stage`.
-Flow: feature branch → merge to `stage` to test → merge to `main` to release.
+## Dev site
+`https://inventory-dev.internal.dev.aioapp.com` runs the `dev` branch on AWS. Flow: work on `dev`,
+deploy to the dev site, test, then merge `dev` into `aws` (production, kept clean) only when asked.
+Pushing deploys nothing; deploys are manual. It has its own database, a one-time copy of production
+(2026-12-24, real data, not kept in sync). Sign-in is one super admin username and password
+(`AUTH_MODE=password`). **Never set `HUBSPOT_SYNC_ENABLED` or `MANUAL_TRIGGER_KEY` on dev** (the
+HubSpot token is live) and **never add the AIO dashboard login**; both would write to real systems.
+Details and the deploy recipe: `AWS-SETUP.md`, "Dev site".
 
 ## Build / Run / Test
 There is **no build step** in this repo, and no test framework/runner — but there is one
